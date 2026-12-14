@@ -204,15 +204,6 @@ class WebhookDeliveryResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-# ─── n8n ──────────────────────────────────────────────────────────
-
-
-class N8nTriggerResponse(BaseModel):
-    success: bool
-    status_code: int
-    response: Optional[str] = None
-
-
 # ─── Export ───────────────────────────────────────────────────────
 
 

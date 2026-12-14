@@ -18,7 +18,6 @@ AI-powered invoice processing that handles **any kind of invoice** automatically
 - **📅 Payment Due Date Tracking** — Parse payment terms (Net 30, 2/10 Net 30, etc.), track due dates, auto-detect overdue invoices, send reminders
 - **🎯 Webhook Reliability** — 5 retry attempts with exponential backoff, dead-letter queue on failure, admin email alert
 - **📊 Xero Integration** — OAuth PKCE flow, auto-push fully processed invoices to Xero
-- **⚡ n8n Integration** — Trigger external n8n workflows for Slack notifications, Airtable updates, and confirmation emails
 - **📈 Spend Analytics** — Monthly spending trends, top vendors, currency breakdown via `/api/v1/invoices/stats`
 - **📊 Airtable Sync** — Push invoice data directly to Airtable tables
 - **📥 CSV/JSON Export** — Download processed data for accounting integration
@@ -52,7 +51,6 @@ flowchart LR
     subgraph Output["📬 Output & Sync"]
         L[Webhook Delivery<br/>5 Retries + Dead Letter]
         M[Airtable Sync]
-        N[n8n Integration<br/>Slack + Airtable + Email]
         O[Xero Sync<br/>OAuth PKCE]
     end
 
@@ -128,7 +126,6 @@ This project can be deployed on Railway.app with minimal configuration.
    | `ADMIN_API_KEY` | A strong random string for API authentication |
    | `SECRET_KEY` | A strong random string |
    | `STORAGE_BACKEND` | `local` (or configure S3) |
-   | `N8N_ENABLED` | `false` (set to `true` if using n8n) |
 
 5. **Add plugins** — From Railway dashboard:
    - Add **PostgreSQL** plugin (version 15+)
@@ -211,7 +208,6 @@ curl https://your-app-name.railway.app/health
 | `GET` | `/api/v1/integrations/xero/connect` | Start Xero OAuth PKCE flow (returns auth URL) |
 | `POST` | `/api/v1/integrations/xero/callback` | Submit Xero auth code + PKCE verifier |
 | `GET` | `/api/v1/integrations/xero/status` | Check Xero connection status |
-| `POST` | `/api/v1/n8n/trigger` | Trigger n8n workflow externally |
 
 ### Admin
 
@@ -284,65 +280,6 @@ The connection flow:
 3. Submit the code to `/api/v1/integrations/xero/callback` with the PKCE verifier
 4. Verify connection at `/api/v1/integrations/xero/status`
 5. Subsequent processed invoices push to Xero automatically
-
-## 🎯 n8n Integration
-
-The system can automatically trigger an n8n workflow at the end of every successful invoice pipeline. This enables no-code automation for downstream processes like Slack notifications, Airtable updates, and confirmation emails.
-
-### Flow
-
-```
-Invoice processed → Webhook fires → n8n receives payload → Routes to:
-  ├── Slack (team notification)
-  ├── Airtable (upsert invoice record)
-  └── Email (send confirmation to vendor)
-```
-
-### Payload
-
-The webhook sends the following payload to the configured n8n endpoint:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `id` | string | Invoice UUID |
-| `status` | string | Processing status |
-| `vendor_name` | string | Extracted vendor name |
-| `total_amount` | number | Invoice total |
-| `currency` | string | ISO currency code (e.g. USD, EUR) |
-| `due_date` | string | Payment due date (YYYY-MM-DD) |
-| `line_items` | array | Line item objects with description, quantity, unit price |
-
-### Setup
-
-1. Deploy n8n (self-host or n8n.cloud)
-2. Import [`docs/n8n-starter-workflow.json`](docs/n8n-starter-workflow.json) into n8n
-3. Configure in `.env`:
-
-```env
-N8N_WEBHOOK_URL=https://your-n8n-instance.example.com/webhook/invoice-processed
-N8N_ENABLED=true
-```
-
-The starter workflow includes:
-
-| Node | Purpose |
-|------|---------|
-| **Webhook Trigger** | Receives the invoice payload from this system |
-| **Send Slack Message** | Posts invoice details (vendor, amount, status) to a channel |
-| **Update Airtable** | Upserts the invoice record into Airtable |
-
-You can extend the workflow by adding nodes for email (SMTP), Google Sheets, accounting APIs, or any of n8n's 400+ integrations.
-
-### API Endpoint
-
-You can also trigger the n8n workflow externally:
-
-```bash
-curl -X POST http://localhost:8000/api/v1/n8n/trigger \
-  -H "X-API-Key: your-api-key" \
-  -H "Content-Type: application/json" \
-  -d '{"id": "abc-123", "vendor_name": "Acme Corp", ...}'
-```
 
 ## 🔧 Configuration
 
@@ -421,13 +358,6 @@ Key environment variables (see `.env.example` for all options):
 | `XERO_ENABLED` | Enable Xero integration | `false` |
 | `XERO_REDIRECT_URI` | OAuth redirect URI for Xero callback | — |
 
-### n8n
-
-| Variable | Description | Default |
-|----------|-------------|---------|
-| `N8N_WEBHOOK_URL` | n8n webhook URL for workflow trigger | — |
-| `N8N_ENABLED` | Enable automatic n8n trigger after pipeline | `false` |
-
 ### Admin & Security
 
 | Variable | Description | Default |
@@ -478,7 +408,6 @@ invoice-processor/
 │   │   ├── webhooks.py         # Webhook config + delivery history
 │   │   ├── approvals.py        # Approval tokens + purchase orders + vendors
 │   │   ├── integrations.py     # Xero OAuth PKCE flow
-│   │   ├── n8n.py              # n8n workflow trigger
 │   │   └── admin.py            # API key management
 │   ├── services/               # Business logic
 │   │   ├── ingestion.py        # File validation, storage, dedup
@@ -505,7 +434,7 @@ invoice-processor/
 │   └── migrations/             # Alembic (env.py, script.py.mako, versions/)
 ├── tests/                      # Pytest test suite
 ├── scripts/                    # Email processor and Xero login tools
-├── docs/                       # Pipeline, database, Xero, changelogs, n8n workflow
+├── docs/                       # Pipeline, database, Xero, changelogs
 ├── data/                       # Local SQLite database and sample invoices (not in Git)
 ├── CLAUDE.md / AGENTS.md       # Instructions for AI coding agents
 ├── .github/workflows/
@@ -517,7 +446,7 @@ invoice-processor/
 
 ## 🔄 Processing Pipeline
 
-The full 13-step pipeline runs asynchronously in Celery workers. Steps 6–13 are non-fatal — individual failures log warnings without failing the invoice.
+The full 12-step pipeline runs asynchronously in Celery workers. Steps 6–12 are non-fatal — individual failures log warnings without failing the invoice.
 
 1. **Ingestion** — File validated for type and size, deduplicated by hash, stored, and database record created
 2. **Preprocessing** — PDF converted to PNG images; Tesseract OCR used as fallback for unreadable documents
@@ -530,8 +459,7 @@ The full 13-step pipeline runs asynchronously in Celery workers. Steps 6–13 ar
 9. **Approval Workflow** — Generate approval token; send email with approve/reject links if above threshold (or if all invoices require approval)
 10. **Webhook Delivery** — Fire configured webhook via Celery task with retry (5 attempts, exponential backoff, dead-letter queue, admin email alert on permanent failure)
 11. **Airtable Sync** — Push invoice and line item data to Airtable tables
-12. **n8n Integration** — Trigger external n8n workflow (Slack + Airtable + email) if enabled
-13. **Xero Sync** — Push fully processed invoices to connected Xero organisation (OAuth PKCE, auto-refresh tokens)
+12. **Xero Sync** — Push fully processed invoices to connected Xero organisation (OAuth PKCE, auto-refresh tokens)
 
 Invoices with overall confidence below 0.85 are set to `needs_review` status and queued for manual correction via the review endpoint.
 
@@ -553,7 +481,6 @@ Invoices with overall confidence below 0.85 are set to `needs_review` status and
 - [x] Vendor master matching (fuzzy name matching)
 - [x] Payment due date tracking + reminders
 - [x] Webhook retry + dead-letter queue
-- [x] n8n integration
 - [x] Spend analytics endpoint
 - [x] CI/CD pipeline (GitHub Actions)
 

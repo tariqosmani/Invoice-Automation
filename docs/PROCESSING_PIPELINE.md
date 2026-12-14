@@ -17,8 +17,7 @@ Ingestion happens first, in `services/ingestion.py`: check type and size, store 
 | 9. Approval | token and email with approve/reject links | logged |
 | 10. Webhook | separate Celery task, retries 5 times | logged |
 | 11. Airtable | invoice and line items | logged |
-| 12. n8n | if `N8N_ENABLED` | logged |
-| 13. Xero | only when status is `done` | logged |
+| 12. Xero | only when status is `done` | logged |
 
 Fatal steps set status `failed`. Otherwise the result is `done`, or `needs_review` when confidence is below `CONFIDENCE_THRESHOLD` (0.85) or PO matching finds differences.
 

@@ -126,10 +126,6 @@ class Settings(BaseSettings):
     # Webhook / Admin
     admin_email: str = "admin@example.com"
 
-    # n8n Integration
-    n8n_webhook_url: Optional[str] = None
-    n8n_enabled: bool = False
-
     # Logging
     log_level: str = "INFO"
 

@@ -255,14 +255,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         except Exception as exc:
             logger.warning("Airtable sync failed (non-fatal): %s", exc)
 
-        # ── Step 12: n8n integration ──
-        if settings.n8n_enabled and settings.n8n_webhook_url:
-            try:
-                _trigger_n8n(invoice_id)
-            except Exception as exc:
-                logger.warning("n8n trigger failed (non-fatal): %s", exc)
-
-        # ── Step 13: Xero sync (only for fully processed invoices) ──
+        # ── Step 12: Xero sync (only for fully processed invoices) ──
         if invoice.status == InvoiceStatus.done:
             try:
                 from app.services.xero_sync import push_invoice_to_xero
@@ -515,80 +508,6 @@ def _sync_invoice_to_airtable(invoice_id: str, extraction: dict) -> None:
             sync_invoice(invoice_dict)
 
     asyncio.run(_build_and_sync())
-
-
-# ─── n8n Integration ─────────────────────────────────────────────
-
-
-def _trigger_n8n(invoice_id: str) -> None:
-    """Fire n8n webhook with full invoice payload (fire-and-forget).
-
-    Only called when N8N_ENABLED=true and N8N_WEBHOOK_URL is set.
-    """
-    import httpx
-    from sqlalchemy import select
-    from sqlalchemy.orm import selectinload
-
-    from app.database import async_session_factory
-    from app.models.invoice import Invoice
-
-    async def _do_trigger():
-        async with async_session_factory() as session:
-            result = await session.execute(
-                select(Invoice)
-                .options(
-                    selectinload(Invoice.extracted_data),
-                    selectinload(Invoice.line_items),
-                )
-                .where(Invoice.id == uuid.UUID(invoice_id))
-            )
-            invoice = result.scalar_one_or_none()
-            if not invoice:
-                logger.warning("n8n trigger: invoice %s not found", invoice_id)
-                return
-
-            ed = invoice.extracted_data
-            items = invoice.line_items or []
-
-            payload = {
-                "id": str(invoice.id),
-                "status": (
-                    invoice.status.value if hasattr(invoice.status, "value") else invoice.status
-                ),
-                "vendor_name": ed.vendor_name if ed else None,
-                "total_amount": float(ed.grand_total) if ed and ed.grand_total else None,
-                "currency": ed.currency if ed else None,
-                "due_date": ed.due_date.isoformat() if ed and ed.due_date else None,
-                "airtable_record_id": getattr(invoice, "airtable_record_id", None),
-                "invoice_number": ed.invoice_number if ed else None,
-                "line_items": [
-                    {
-                        "description": item.description,
-                        "quantity": float(item.quantity) if item.quantity else None,
-                        "unit_price": float(item.unit_price) if item.unit_price else None,
-                        "net_amount": float(item.net_amount) if item.net_amount else None,
-                        "gross_amount": float(item.gross_amount) if item.gross_amount else None,
-                    }
-                    for item in items
-                ],
-            }
-
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    settings.n8n_webhook_url,
-                    json=payload,
-                    headers={"Content-Type": "application/json"},
-                )
-                resp.raise_for_status()
-
-            logger.info(
-                "n8n trigger: invoice %s -> %s (status=%s)",
-                invoice_id,
-                settings.n8n_webhook_url,
-                resp.status_code,
-            )
-
-    asyncio.run(_do_trigger())
 
 
 # ─── Webhook Delivery (Celery Task) ──────────────────────────────

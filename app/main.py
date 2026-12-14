@@ -15,7 +15,7 @@ from app.config import settings
 from app.core.redis import close_redis
 from app.database import close_db, init_db
 from app.routers import admin as admin_router
-from app.routers import approvals, exports, integrations, invoices, n8n, webhooks
+from app.routers import approvals, exports, integrations, invoices, webhooks
 from app.services.ingestion import IngestionError
 
 # Configure logging
@@ -79,7 +79,6 @@ app.include_router(integrations.router)
 app.include_router(approvals.approvals_router)
 app.include_router(approvals.purchase_orders_router)
 app.include_router(approvals.vendors_router)
-app.include_router(n8n.router)
 
 
 # ─── Health Check ────────────────────────────────────────────────

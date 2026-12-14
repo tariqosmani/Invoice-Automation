@@ -35,7 +35,6 @@ os.environ["SECRET_KEY"] = "test-secret-key"
 os.environ["ADMIN_API_KEY"] = "test-admin-key"
 os.environ["AIRTABLE_SYNC_ENABLED"] = "false"
 os.environ["XERO_ENABLED"] = "false"
-os.environ["N8N_ENABLED"] = "false"
 for name in (
     "SMTP_HOST",
     "SMTP_USER",
@@ -51,7 +50,6 @@ for name in (
     "AIRTABLE_BASE_ID",
     "AIRTABLE_INVOICES_TABLE",
     "AIRTABLE_LINE_ITEMS_TABLE",
-    "N8N_WEBHOOK_URL",
     "XERO_CLIENT_ID",
     "XERO_CLIENT_SECRET",
 ):
