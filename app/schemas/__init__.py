@@ -131,6 +131,16 @@ class AIUsageTotals(BaseModel):
     estimated_cost_usd: Optional[float]
 
 
+class AgentReportResponse(BaseModel):
+    why_held: str
+    evidence: list[str]
+    proposed_fix: str
+    confidence: float
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
 class InvoiceResponse(BaseModel):
     id: uuid.UUID
     organization_id: Optional[uuid.UUID] = None
@@ -153,6 +163,7 @@ class InvoiceResponse(BaseModel):
     vendor_id: Optional[uuid.UUID] = None
     vendor_record_bank: Optional[BankDetails] = None
     ai_usage: Optional[AIUsageTotals] = None  # None: unknown
+    agent_report: Optional[AgentReportResponse] = None  # the latest one
 
     extracted_data: Optional[ExtractedDataResponse] = None
     line_items: list[LineItemResponse] = []

@@ -235,6 +235,14 @@ async function openInvoice(id) {
     return item;
   }));
 
+  const onHold = held || invoice.status === "needs_review";
+  const report = invoice.agent_report;
+  $("agent").hidden = !onHold && !report;
+  $("investigate").hidden = !onHold;
+  $("investigate").disabled = false;
+  $("investigate").textContent = report ? "Investigate again" : "Investigate";
+  showReport(report);
+
   const bank = {
     iban: data.vendor_bank_iban, account: data.vendor_bank_account, swift: data.vendor_bank_swift,
   };
@@ -258,6 +266,31 @@ async function openInvoice(id) {
     }));
   } catch (error) {
     $("pages").replaceChildren(element("p", "Document not available: " + error.message));
+  }
+}
+
+// The model wrote this after reading the invoice, so it is shown as plain text too.
+function showReport(report) {
+  if (!report) return $("finding").replaceChildren();
+  const evidence = document.createElement("ul");
+  evidence.append(...report.evidence.map((fact) => element("li", fact)));
+  $("finding").replaceChildren(
+    element("b", "Why it is held"), element("p", report.why_held),
+    element("b", "Evidence"), evidence,
+    element("b", "Proposed fix"), element("p", report.proposed_fix),
+    element("p", `Confidence: ${Math.round(report.confidence * 100)}%. ` +
+      `Investigated ${report.created_at.slice(0, 16).replace("T", " ")} UTC.`, "hint"));
+}
+
+async function investigate() {
+  const id = current;
+  $("investigate").disabled = true;
+  $("investigate").textContent = "Investigating...";
+  try {
+    await api(`/${id}/investigate`, { method: "POST" });
+  } finally {
+    // Also after a failure, so the log shows what happened.
+    if (current === id) await openInvoice(id);
   }
 }
 
@@ -304,6 +337,7 @@ $("signout").addEventListener("click", () => {
   sessionStorage.removeItem("apiKey");
   show("login");
 });
+$("investigate").addEventListener("click", () => run(investigate));
 $("showstats").addEventListener("click", () => run(loadStats));
 $("back").addEventListener("click", () => run(loadList));
 $("filters").addEventListener("submit", (event) => {

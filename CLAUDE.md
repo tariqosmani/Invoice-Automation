@@ -70,9 +70,10 @@ python scripts/xero_auth_cli.py
 
 - Async SQLAlchemy: load relationships with `selectinload()`. A lazy load raises an error.
 - Risk flags (`services/risk.py`) hold an invoice until a named person clears them. Anything that approves or pushes an invoice must check `open_flags()`. See `docs/RISK_CHECKS.md`.
+- The exception agent (`services/agent.py`, `docs/AGENT.md`) only reads. Keep its tools read-only and without arguments.
 - Dashboard formulas: `docs/DASHBOARD.md`. Approval time comes from the `approval` log entry, so every new approval path must write one.
 - UUID primary keys. SQLite stores them as 32 hex characters without dashes, and datetimes without timezone.
-- `init_db()` creates missing tables only; it does not change existing ones. Use Alembic for schema changes (`001` → `002` → `003` → `004` → `005`).
+- `init_db()` creates missing tables only; it does not change existing ones. Use Alembic for schema changes (`001` → `002` → `003` → `004` → `005` → `006`).
 - Xero push needs `invoice.organization_id` to match the credential (default is the all-zero UUID).
 - `xero-python` 15: register both token getter and saver, include `scope` in the token, use `date` objects and SDK enums.
 - Tests use a temporary SQLite database, mock Celery and bypass API key auth (`tests/conftest.py`).

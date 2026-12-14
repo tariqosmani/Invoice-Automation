@@ -268,6 +268,32 @@ class LLMClient:
         """Submit a text-only JSON request through the configured provider."""
         return self._complete([{"role": "user", "content": prompt}], system, 1024, 30.0)
 
+    def chat(
+        self, messages: list[dict], *, system: str, tools: list[dict], tool_choice: str = "auto"
+    ) -> dict[str, Any]:
+        """One tool-calling turn on an OpenAI-compatible endpoint. Returns the reply message."""
+        if self.provider == "anthropic":
+            raise RuntimeError("The agent needs an OpenAI-compatible provider (custom or openai)")
+        resp = httpx.post(
+            f"{self.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+            json={
+                "model": self.model,
+                "max_tokens": 8192,
+                "messages": [{"role": "system", "content": system}, *messages],
+                "tools": tools,
+                "tool_choice": tool_choice,
+                "stream": False,
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        usage = data.get("usage") or {}
+        self.tokens_used += usage.get("total_tokens", 0)
+        _record_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
+        return data["choices"][0]["message"]
+
     def _complete(
         self, messages: list[dict], system: str, max_tokens: int, timeout: float
     ) -> dict[str, Any]:

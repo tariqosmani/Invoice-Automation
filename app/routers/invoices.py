@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from app.config import settings
 from app.core.auth import get_api_key
 from app.database import get_session
+from app.models.agent_report import AgentReport
 from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
 from app.models.extraction_confidence import ExtractionConfidence
@@ -26,6 +27,7 @@ from app.models.invoice import ApprovalStatus, Invoice, InvoiceSource, InvoiceSt
 from app.models.processing_log import ProcessingLog
 from app.models.risk import RiskFlag, VendorBankDetails
 from app.schemas import (
+    AgentReportResponse,
     ClearFlagRequest,
     DashboardStats,
     InvoiceListResponse,
@@ -37,6 +39,7 @@ from app.schemas import (
     RiskFlagResponse,
     UploadResponse,
 )
+from app.services.agent import AgentError, investigate, load_invoice
 from app.services.approval import send_approval_webhook
 from app.services.dashboard import operations_stats, usage_totals
 from app.services.ingestion import create_invoice_record
@@ -393,6 +396,7 @@ async def get_invoice(
         .options(selectinload(Invoice.processing_logs))
         .options(selectinload(Invoice.risk_flags))
         .options(selectinload(Invoice.ai_usage))
+        .options(selectinload(Invoice.agent_reports))
         .where(Invoice.id == invoice_id)
     )
     invoice = result.scalar_one_or_none()
@@ -407,6 +411,7 @@ async def get_invoice(
 
     return InvoiceResponse(
         ai_usage=usage_totals(invoice.ai_usage),
+        agent_report=max(invoice.agent_reports, key=lambda a: a.created_at, default=None),
         risk_flags=sorted(invoice.risk_flags, key=lambda flag: (flag.created_at, flag.code)),
         vendor_id=invoice.vendor_id,
         vendor_record_bank=record,
@@ -479,6 +484,25 @@ async def invoice_pages(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_se
             for image in images
         ]
     }
+
+
+@router.post("/{invoice_id}/investigate", response_model=AgentReportResponse)
+async def investigate_invoice(
+    invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)
+) -> AgentReport:
+    """Ask the exception agent why a held invoice is held. It changes nothing on the invoice."""
+    invoice = await load_invoice(db, invoice_id)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    held = invoice.status == InvoiceStatus.needs_review or any(
+        flag.cleared_at is None for flag in invoice.risk_flags
+    )
+    if not held:
+        raise HTTPException(status_code=409, detail="This invoice is not on hold")
+    try:
+        return await investigate(db, invoice)
+    except AgentError as exc:
+        raise HTTPException(status_code=502, detail=f"No result: {exc}") from exc
 
 
 @router.post("/{invoice_id}/approve")

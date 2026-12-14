@@ -13,7 +13,7 @@ A number with nothing to measure shows as unknown (`null`), never as 0.
 | On hold now | Finished invoices that are `needs_review` or `failed` |
 | Hold reasons | For invoices on hold: each open risk flag type, `processing_failed`, `po_mismatch`, and if none of these, `checks_or_low_confidence`. One invoice can count under several reasons |
 | Receipt to approval | Average of (approval time - time received) over `done` invoices that are approved. Approval time is the `approval` entry in the processing log, or the last review save if that is later |
-| AI tokens per invoice | (input + output tokens) / invoices whose tokens are all known. All runs of an invoice are added, including reprocessing and payment-term parsing |
+| AI tokens per invoice | (input + output tokens) / invoices whose tokens are all known. All runs of an invoice are added, including reprocessing, payment-term parsing and the exception agent |
 | AI cost per invoice | Average of (input x input price + output x output price) / 1,000,000, over the same invoices |
 
 The two rates do not add up to 100%: an invoice without problems that a person approves is in neither.

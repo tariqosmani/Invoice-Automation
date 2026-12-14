@@ -29,6 +29,8 @@
   .risk { border: 2px solid var(--warn); padding: 0 12px 8px; }
   .risk li { margin: 8px 0; }
   .risk li button { margin-left: 8px; }
+  .agent { border: 1px solid var(--line); border-radius: 8px; padding: 0 12px; margin: 12px 0; }
+  #finding { overflow-wrap: anywhere; }
   #stats { max-width: 1000px; margin: 0 auto; }
   #stats h3 { margin: 28px 0 4px; }
   .hint { margin: 0 0 8px; font-size: 13px; opacity: .75; }
@@ -143,6 +145,12 @@
         <h3>Risk flags</h3>
         <label>Your name <input id="person" maxlength="100" autocomplete="name"></label>
         <ul id="flags"></ul>
+      </section>
+      <section id="agent" class="agent" hidden>
+        <h3>AI investigation</h3>
+        <p class="hint">A suggestion only. It changes nothing; check it against the document.</p>
+        <div id="finding"></div>
+        <div class="actions"><button type="button" id="investigate">Investigate</button></div>
       </section>
       <div class="actions"><button type="button" id="bank" hidden>Save these bank details to the vendor record</button></div>
       <form id="edit">

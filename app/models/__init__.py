@@ -1,5 +1,6 @@
 """SQLAlchemy models."""
 
+from app.models.agent_report import AgentReport
 from app.models.ai_usage import AIUsage
 from app.models.api_key import ApiKey
 from app.models.approval_token import ApprovalToken
@@ -45,5 +46,6 @@ __all__ = [
     "VendorBankDetails",
     "RiskFlag",
     "AIUsage",
+    "AgentReport",
     "WebhookDelivery",
 ]

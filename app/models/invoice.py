@@ -25,6 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.agent_report import AgentReport
     from app.models.ai_usage import AIUsage
     from app.models.approval_token import ApprovalToken
     from app.models.extracted_data import ExtractedData
@@ -157,6 +158,9 @@ class Invoice(Base):
     )
     ai_usage: Mapped[list[AIUsage]] = relationship(
         "AIUsage", back_populates="invoice", cascade="all, delete-orphan"
+    )
+    agent_reports: Mapped[list[AgentReport]] = relationship(
+        "AgentReport", back_populates="invoice", cascade="all, delete-orphan"
     )
     approval_tokens: Mapped[list[ApprovalToken]] = relationship(
         "ApprovalToken", back_populates="invoice", cascade="all, delete-orphan"
