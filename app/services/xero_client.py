@@ -8,7 +8,7 @@ invoices via the Xero Accounting API.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 from uuid import UUID
@@ -303,11 +303,7 @@ class XeroClient:
             return {
                 "access_token": self.credential.access_token,
                 "refresh_token": self.credential.refresh_token,
-                "expires_at": (
-                    self.credential.token_expires_at.timestamp()
-                    if self.credential.token_expires_at
-                    else None
-                ),
+                "expires_at": (self._expires_at.timestamp() if self._expires_at else None),
                 "expires_in": 1800,
                 "token_type": "Bearer",
                 "scope": "offline_access accounting.invoices accounting.contacts",
@@ -322,15 +318,19 @@ class XeroClient:
 
         self._set_token()
 
+    @property
+    def _expires_at(self):
+        """Token expiry as UTC. SQLite returns it without a timezone."""
+        value = self.credential.token_expires_at
+        if value is not None and value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value
+
     # ── Token helpers ──────────────────────────────────────────────
 
     def _set_token(self) -> None:
         """Copy the credential's token data onto the SDK ApiClient."""
-        expires_at = (
-            self.credential.token_expires_at.timestamp()
-            if self.credential.token_expires_at
-            else None
-        )
+        expires_at = self._expires_at.timestamp() if self._expires_at else None
         self._api_client.set_oauth2_token(
             {
                 "access_token": self.credential.access_token,

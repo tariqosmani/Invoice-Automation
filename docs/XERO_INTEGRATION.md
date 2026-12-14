@@ -43,7 +43,7 @@ The `state` expires after 10 minutes and is kept in memory, so restarting the AP
 | `GET /api/v1/integrations/xero/tenants` | List authorised organisations |
 | `POST /api/v1/integrations/xero/tenants/select` | Switch, with `{"tenant_id": "..."}` |
 
-On first login the first organisation returned by Xero is selected, so check `status`. Use SAIW, not Demo Company.
+On first login the first organisation returned by Xero is selected, so check `status`. SAIW pushing is paused (trial ended): use Demo Company with fake invoices only.
 
 ## When an invoice is pushed
 

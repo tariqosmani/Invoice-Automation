@@ -4,7 +4,7 @@ Instructions for AI coding agents (Claude Code, and Codex via `AGENTS.md`). This
 
 ## What this project is
 
-Invoice processing automation. A supplier invoice (PDF or image, uploaded or emailed) is turned into images, read by an AI vision model, checked, matched to vendors and purchase orders, then sent to Airtable, Xero, n8n or a webhook.
+Invoice processing automation. A supplier invoice (PDF or image, uploaded or emailed) is turned into images, read by an AI vision model, checked, matched to vendors and purchase orders, then sent to Airtable, Xero or a webhook.
 
 Stack: Python 3.12, FastAPI, async SQLAlchemy, Celery + Redis, Alembic, SQLite (local) / PostgreSQL (server).
 
@@ -22,7 +22,7 @@ app/
   migrations/    Alembic
 tests/           pytest
 scripts/         tools run by hand (email processor, Xero login)
-docs/            pipeline, database, Xero, changelogs, n8n workflow
+docs/            pipeline, database, Xero, changelogs
 data/            local SQLite database and sample invoices (not in Git)
 storage/         uploaded invoice files (not in Git, served publicly at /storage)
 archive/         old scripts, debug output, old docs (not in Git, do not run or import)
@@ -42,7 +42,7 @@ python scripts/xero_auth_cli.py
 
 - `xero_auth_cli.py` needs the API running and the `XERO_API_KEY` environment variable.
 - Celery (needs Redis): `celery -A app.workers.invoice_worker.celery_app worker --loglevel=info`
-- CI (GitHub Actions) runs ruff and a Docker build only. It does not run the tests, so run them locally.
+- CI (GitHub Actions) runs ruff, the tests and a Docker build.
 
 ## This machine
 
@@ -60,9 +60,10 @@ python scripts/xero_auth_cli.py
 
 - Never delete files. Move things that are no longer needed into `archive/`.
 - Keep the project root clean: new scripts go in `scripts/`, new documents in `docs/`.
-- Invoices the owner hands over go to Airtable without asking.
-- Xero target is the **SAIW** organisation, never "Demo Company". Do not push `needs_review` invoices.
+- Airtable is off for now (decided 2026-12-14): its keys are commented out in `.env`. When the owner turns it back on, invoices the owner hands over go to Airtable without asking. Approval emails are not needed for now.
+- Xero: pushing to **SAIW** is paused because the Xero trial ended (decided 2026-12-14). Until the owner says otherwise, push only fake test invoices, and only to "Demo Company". Real invoices never go to Demo Company. When SAIW resumes: push automatically, without waiting for approval. Never push `needs_review` or rejected invoices.
 - Do not commit or push unless asked.
+- n8n was removed (decided 2026-12-14): do not add it back. Generic webhooks stay. The workflow should become agentic.
 
 ## Code notes
 
@@ -75,8 +76,6 @@ python scripts/xero_auth_cli.py
 
 ## Known bugs (found 2026-12-14, not fixed yet)
 
-Remove each line when it is fixed. Tests pass despite these, because none runs the pipeline.
+Remove each line when it is fixed. Tests pass despite these, because they do not cover them. Task list: `docs/CODEX_TASKS.md`; features: `docs/ROADMAP.md`.
 
-1. `workers/invoice_worker.py`: `_get_invoice` returns an invoice from a closed session, so final status is never saved (invoices stay `pending`).
-3. Same file: payment terms and approval steps fail on a lazy load.
 9. Duplicate detection is never called.

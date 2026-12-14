@@ -141,7 +141,9 @@ def main() -> int:
     code_verifier = auth_data["code_verifier"]
 
     # ── 2. Start local callback server ───────────────────────────────
-    server_instance = http.server.HTTPServer(("localhost", CALLBACK_PORT), CallbackHandler)
+    # Threading: shutdown() from a request handler deadlocks a single-threaded server,
+    # and an idle browser preconnect would block the real callback.
+    server_instance = http.server.ThreadingHTTPServer(("localhost", CALLBACK_PORT), CallbackHandler)
     logger.info("")
     logger.info("╔══════════════════════════════════════════════════════════════╗")
     logger.info("║              Xero Desktop Auth — Step 1 of 2              ║")
