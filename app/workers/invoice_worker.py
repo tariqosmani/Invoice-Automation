@@ -206,6 +206,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
 
         # ── Step 9: Approval Workflow ──
         try:
+            from app.models.approval_token import ApprovalToken
             from app.models.invoice import ApprovalStatus
             from app.services.approval import create_approval_token, send_approval_email
 
@@ -218,20 +219,31 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             # If threshold > 0, only invoices above that amount need approval
             needs_approval = threshold == 0 or (grand_total is not None and grand_total > threshold)
 
-            if needs_approval:
-                token = await create_approval_token(
-                    session,
-                    invoice.id,
-                    settings.approval_recipient_email,
+            if invoice.approval_status in (ApprovalStatus.approved, ApprovalStatus.rejected):
+                result["approval"] = {"status": invoice.approval_status.value}
+            elif needs_approval:
+                token = await session.scalar(
+                    select(ApprovalToken.token)
+                    .where(
+                        ApprovalToken.invoice_id == invoice.id,
+                        ApprovalToken.used_at.is_(None),
+                        ApprovalToken.expires_at > datetime.utcnow(),
+                    )
+                    .order_by(ApprovalToken.expires_at.desc())
+                    .limit(1)
                 )
-                vendor_name = invoice.extracted_data.vendor_name if invoice.extracted_data else None
-                send_approval_email(
-                    token,
-                    invoice.id,
-                    grand_total,
-                    vendor_name,
-                    settings.approval_recipient_email,
-                )
+                if token is None:
+                    token = await create_approval_token(
+                        session, invoice.id, settings.approval_recipient_email
+                    )
+                    ed = invoice.extracted_data
+                    send_approval_email(
+                        token,
+                        invoice.id,
+                        grand_total,
+                        ed.vendor_name if ed else None,
+                        settings.approval_recipient_email,
+                    )
                 invoice.approval_status = ApprovalStatus.pending_approval
                 result["approval"] = {"status": "pending", "token": token[:8] + "..."}
             else:
@@ -243,53 +255,6 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             await _log_step(session, invoice_id, "approval", "failed", str(exc))
             invoice = await _load_invoice_with_extraction(session, invoice_id)
 
-        # ── Step 10: Webhook notification (async Celery task with retry) ──
-        try:
-            deliver_webhook_task.delay(invoice_id)
-        except Exception as exc:
-            logger.warning("Webhook enqueue failed (non-fatal): %s", exc)
-
-        # ── Step 11: Airtable sync ──
-        try:
-            _sync_invoice_to_airtable(invoice_id, extraction)
-        except Exception as exc:
-            logger.warning("Airtable sync failed (non-fatal): %s", exc)
-
-        # ── Step 12: Xero sync (only for fully processed invoices) ──
-        if invoice.status == InvoiceStatus.done:
-            try:
-                from app.services.xero_sync import push_invoice_to_xero
-
-                xero_id = await push_invoice_to_xero(session, invoice)
-                if xero_id:
-                    invoice.xero_invoice_id = xero_id
-                    await _log_step(
-                        session,
-                        invoice_id,
-                        "xero_sync",
-                        "success",
-                        f"Pushed to Xero, InvoiceID={xero_id}",
-                    )
-                else:
-                    await _log_step(
-                        session,
-                        invoice_id,
-                        "xero_sync",
-                        "skipped",
-                        "Xero push skipped (disabled, no credentials, or already synced)",
-                    )
-            except Exception as exc:
-                await session.rollback()
-                logger.warning("Xero sync failed (non-fatal): %s", exc)
-                await _log_step(
-                    session,
-                    invoice_id,
-                    "xero_sync",
-                    "failed",
-                    str(exc),
-                )
-                invoice = await _load_invoice_with_extraction(session, invoice_id)
-
         # ── Done ──
         # Don't override status if PO matching already set it to needs_review
         if invoice.status != InvoiceStatus.needs_review:
@@ -297,11 +262,12 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 InvoiceStatus.needs_review if validation["needs_review"] else InvoiceStatus.done
             )
         invoice.confidence_score = validation["overall_confidence"]
-        invoice.needs_review = validation["needs_review"] or invoice.needs_review
+        invoice.needs_review = invoice.status == InvoiceStatus.needs_review
         invoice.processed_at = datetime.utcnow()
 
         result["confidence"] = validation["overall_confidence"]
-        result["needs_review"] = validation["needs_review"]
+        result["status"] = invoice.status.value
+        result["needs_review"] = invoice.needs_review
 
         await _log_step(
             session,
@@ -310,6 +276,20 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             "success",
             f"Completed in {time.time() - step_start:.1f}s",
         )
+
+        # ── Step 10: Webhook notification (async Celery task with retry) ──
+        try:
+            deliver_webhook_task.delay(invoice_id)
+        except Exception as exc:
+            logger.warning("Webhook enqueue failed (non-fatal): %s", exc)
+
+        # ── Step 11: Airtable sync ──
+        if settings.airtable_sync_enabled:
+            try:
+                invoice = await _load_invoice_with_extraction(session, invoice_id)
+                await _sync_invoice_to_airtable(invoice)
+            except Exception as exc:
+                logger.warning("Airtable sync failed (non-fatal): %s", exc)
 
     except Exception as exc:
         await session.rollback()
@@ -405,109 +385,83 @@ async def _save_extraction_results(session, invoice_id: str, extraction: dict, v
     await session.flush()
 
 
-def _sync_invoice_to_airtable(invoice_id: str, extraction: dict) -> None:
-    """Push invoice data to Airtable (fire-and-forget)."""
+async def _sync_invoice_to_airtable(invoice: Invoice) -> None:
+    """Push the saved invoice to Airtable without blocking the event loop."""
     from app.services.airtable_sync import sync_invoice
 
-    async def _build_and_sync():
-        from sqlalchemy import select
-        from sqlalchemy.orm import selectinload
+    # Build a dict representation for the sync service
+    ed = invoice.extracted_data
+    items = invoice.line_items or []
 
-        from app.database import async_session_factory
-        from app.models.invoice import Invoice
+    invoice_dict = {
+        "id": str(invoice.id),
+        "status": (invoice.status.value if hasattr(invoice.status, "value") else invoice.status),
+        "source": (invoice.source.value if hasattr(invoice.source, "value") else invoice.source),
+        "original_filename": invoice.original_filename,
+        "file_type": invoice.file_type,
+        "file_size": invoice.file_size,
+        "confidence_score": invoice.confidence_score,
+        "needs_review": invoice.needs_review,
+        "is_duplicate": invoice.is_duplicate,
+        "error_message": invoice.error_message,
+        "processed_at": invoice.processed_at,
+        "created_at": invoice.created_at,
+        "updated_at": invoice.updated_at,
+    }
 
-        async with async_session_factory() as session:
-            result = await session.execute(
-                select(Invoice)
-                .options(
-                    selectinload(Invoice.extracted_data),
-                    selectinload(Invoice.line_items),
-                )
-                .where(Invoice.id == uuid.UUID(invoice_id))
-            )
-            invoice = result.scalar_one_or_none()
-            if not invoice:
-                return
+    if ed:
+        extracted_dict = {
+            "invoice_number": ed.invoice_number,
+            "invoice_type": ed.invoice_type,
+            "issue_date": ed.issue_date,
+            "due_date": ed.due_date,
+            "period_start": ed.period_start,
+            "period_end": ed.period_end,
+            "currency": ed.currency,
+            "language": ed.language,
+            "payment_terms": ed.payment_terms,
+            "po_number": ed.po_number,
+            "notes": ed.notes,
+            "vendor_name": ed.vendor_name,
+            "vendor_address": ed.vendor_address,
+            "vendor_tax_id": ed.vendor_tax_id,
+            "vendor_email": ed.vendor_email,
+            "vendor_phone": ed.vendor_phone,
+            "vendor_bank_name": ed.vendor_bank_name,
+            "vendor_bank_account": ed.vendor_bank_account,
+            "vendor_bank_iban": ed.vendor_bank_iban,
+            "vendor_bank_swift": ed.vendor_bank_swift,
+            "customer_name": ed.customer_name,
+            "customer_address": ed.customer_address,
+            "customer_tax_id": ed.customer_tax_id,
+            "subtotal": ed.subtotal,
+            "tax_total": ed.tax_total,
+            "discount_total": ed.discount_total,
+            "grand_total": ed.grand_total,
+            "amount_due": ed.amount_due,
+            "amount_paid": ed.amount_paid,
+        }
+        invoice_dict["extracted_data"] = extracted_dict
 
-            # Build a dict representation for the sync service
-            ed = invoice.extracted_data
-            items = invoice.line_items or []
-
-            invoice_dict = {
-                "id": str(invoice.id),
-                "status": (
-                    invoice.status.value if hasattr(invoice.status, "value") else invoice.status
-                ),
-                "source": (
-                    invoice.source.value if hasattr(invoice.source, "value") else invoice.source
-                ),
-                "original_filename": invoice.original_filename,
-                "file_type": invoice.file_type,
-                "file_size": invoice.file_size,
-                "confidence_score": invoice.confidence_score,
-                "needs_review": invoice.needs_review,
-                "is_duplicate": invoice.is_duplicate,
-                "error_message": invoice.error_message,
-                "processed_at": invoice.processed_at,
-                "created_at": invoice.created_at,
-                "updated_at": invoice.updated_at,
+    if items:
+        invoice_dict["line_items"] = [
+            {
+                "line_number": item.line_number,
+                "description": item.description,
+                "quantity": item.quantity,
+                "unit": item.unit,
+                "unit_price": item.unit_price,
+                "tax_rate": item.tax_rate,
+                "tax_amount": item.tax_amount,
+                "discount_amount": item.discount_amount,
+                "net_amount": item.net_amount,
+                "gross_amount": item.gross_amount,
+                "item_code": item.item_code,
             }
+            for item in items
+        ]
 
-            if ed:
-                extracted_dict = {
-                    "invoice_number": ed.invoice_number,
-                    "invoice_type": ed.invoice_type,
-                    "issue_date": ed.issue_date,
-                    "due_date": ed.due_date,
-                    "period_start": ed.period_start,
-                    "period_end": ed.period_end,
-                    "currency": ed.currency,
-                    "language": ed.language,
-                    "payment_terms": ed.payment_terms,
-                    "po_number": ed.po_number,
-                    "notes": ed.notes,
-                    "vendor_name": ed.vendor_name,
-                    "vendor_address": ed.vendor_address,
-                    "vendor_tax_id": ed.vendor_tax_id,
-                    "vendor_email": ed.vendor_email,
-                    "vendor_phone": ed.vendor_phone,
-                    "vendor_bank_name": ed.vendor_bank_name,
-                    "vendor_bank_account": ed.vendor_bank_account,
-                    "vendor_bank_iban": ed.vendor_bank_iban,
-                    "vendor_bank_swift": ed.vendor_bank_swift,
-                    "customer_name": ed.customer_name,
-                    "customer_address": ed.customer_address,
-                    "customer_tax_id": ed.customer_tax_id,
-                    "subtotal": ed.subtotal,
-                    "tax_total": ed.tax_total,
-                    "discount_total": ed.discount_total,
-                    "grand_total": ed.grand_total,
-                    "amount_due": ed.amount_due,
-                    "amount_paid": ed.amount_paid,
-                }
-                invoice_dict["extracted_data"] = extracted_dict
-
-            if items:
-                invoice_dict["line_items"] = [
-                    {
-                        "line_number": item.line_number,
-                        "description": item.description,
-                        "quantity": item.quantity,
-                        "unit": item.unit,
-                        "unit_price": item.unit_price,
-                        "tax_rate": item.tax_rate,
-                        "tax_amount": item.tax_amount,
-                        "discount_amount": item.discount_amount,
-                        "net_amount": item.net_amount,
-                        "gross_amount": item.gross_amount,
-                        "item_code": item.item_code,
-                    }
-                    for item in items
-                ]
-
-            sync_invoice(invoice_dict)
-
-    asyncio.run(_build_and_sync())
+    await asyncio.to_thread(sync_invoice, invoice_dict)
 
 
 # ─── Webhook Delivery (Celery Task) ──────────────────────────────

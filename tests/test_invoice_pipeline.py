@@ -2,7 +2,7 @@
 
 from datetime import date
 from io import BytesIO
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest_asyncio
 from PIL import Image
@@ -12,10 +12,13 @@ from app.config import settings
 from app.core.llm_client import llm_client
 from app.core.storage import storage
 from app.database import async_session_factory
+from app.models.approval_token import ApprovalToken
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.line_item import LineItem
+from app.models.po_match import POMatch
 from app.models.processing_log import ProcessingLog
-from app.services import vendor_matching
+from app.models.purchase_order import PurchaseOrder
+from app.services import airtable_sync, approval, vendor_matching, xero_sync
 from app.workers import invoice_worker
 
 
@@ -67,6 +70,42 @@ async def test_pipeline_persists_invoice_results(pipeline_invoice):
             ApprovalStatus.auto_approved,
         )
         assert saved.confidence_score == result["confidence"]
+
+
+async def test_pipeline_syncs_final_status_to_airtable(pipeline_invoice, monkeypatch):
+    invoice_id, _, _ = pipeline_invoice
+    sync = Mock()
+    push = AsyncMock()
+    monkeypatch.setattr(settings, "airtable_sync_enabled", True)
+    monkeypatch.setattr(airtable_sync, "sync_invoice", sync)
+    monkeypatch.setattr(xero_sync, "push_invoice_to_xero", push)
+
+    result = await invoice_worker._run_pipeline(str(invoice_id))
+
+    sync.assert_called_once()
+    payload = sync.call_args.args[0]
+    assert payload["status"] == result["status"] == "done"
+    assert payload["confidence_score"] == result["confidence"]
+    push.assert_not_awaited()
+
+
+async def test_reprocessing_reuses_po_match_and_approval(pipeline_invoice, monkeypatch):
+    invoice_id, _, _ = pipeline_invoice
+    send_email = Mock()
+    monkeypatch.setattr(settings, "approval_threshold", 0)
+    monkeypatch.setattr(approval, "send_approval_email", send_email)
+    async with async_session_factory() as session:
+        session.add(PurchaseOrder(po_number="TEST-001", vendor_name="Test Supplier"))
+        await session.commit()
+
+    for _ in range(2):
+        result = await invoice_worker._run_pipeline(str(invoice_id))
+        assert result["status"] == "done", result
+
+    send_email.assert_called_once()
+    async with async_session_factory() as session:
+        assert len((await session.scalars(select(POMatch))).all()) == 1
+        assert len((await session.scalars(select(ApprovalToken))).all()) == 1
 
 
 async def _flush_invalid_line_item(session):

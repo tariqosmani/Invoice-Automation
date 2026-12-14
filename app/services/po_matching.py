@@ -130,14 +130,17 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
         else:
             match_status = POMatchStatus.matched
 
-        # Create POMatch record
-        po_match = POMatch(
-            invoice_id=invoice.id,
-            po_id=best_match.id,
-            match_confidence=best_score / 100.0,
-            discrepancies=json.dumps(discrepancies) if discrepancies else None,
+        po_match = await db.scalar(
+            select(POMatch)
+            .where(POMatch.invoice_id == invoice.id, POMatch.po_id == best_match.id)
+            .order_by(POMatch.matched_at.desc())
+            .limit(1)
         )
-        db.add(po_match)
+        if po_match is None:
+            po_match = POMatch(invoice_id=invoice.id, po_id=best_match.id)
+            db.add(po_match)
+        po_match.match_confidence = best_score / 100.0
+        po_match.discrepancies = json.dumps(discrepancies) if discrepancies else None
 
         # Update invoice
         invoice.matched_po_id = best_match.id

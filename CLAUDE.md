@@ -78,7 +78,6 @@ python scripts/xero_auth_cli.py
 Remove each line when it is fixed. Tests pass despite these, because none runs the pipeline.
 
 1. `workers/invoice_worker.py`: `_get_invoice` returns an invoice from a closed session, so final status is never saved (invoices stay `pending`).
-2. Same file: Airtable and n8n helpers call `asyncio.run()` inside a running loop, so they never run. Xero is skipped because status is not yet `done`.
 3. Same file: payment terms and approval steps fail on a lazy load.
 4. `services/extractor.py`: `EXTRACTION_SCHEMA` is never sent to the model, so field names do not match and data is lost.
 5. Errors (500) on invoice stats, review with corrections, and webhook settings.
