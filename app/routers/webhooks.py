@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_api_key
 from app.database import get_session
-from app.models.organization import Organization
+from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
 from app.models.webhook_delivery import WebhookDelivery
-from app.schemas import WebhookConfigRequest, WebhookDeliveryResponse
+from app.schemas import OrganizationID, WebhookConfigRequest, WebhookDeliveryResponse
+from app.services.ingestion import ensure_default_organization
 
 router = APIRouter(
     prefix="/api/v1/settings",
@@ -24,27 +25,19 @@ router = APIRouter(
 @router.post("/webhook")
 async def configure_webhook(
     config: WebhookConfigRequest,
-    organization_id: str = "default",
+    organization_id: OrganizationID = DEFAULT_ORGANIZATION_ID,
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     """Configure webhook URL for invoice events."""
-    result = await db.execute(select(Organization).where(Organization.id == organization_id))
-    org = result.scalar_one_or_none()
-
-    if not org:
-        # Create default org
-        org = Organization(
-            id=organization_id,
-            name="Default Organization",
-            webhook_url=config.url,
-            settings={"webhook_events": config.events},
-        )
+    org = await db.get(Organization, organization_id)
+    if org is None and organization_id == DEFAULT_ORGANIZATION_ID:
+        org = await ensure_default_organization(db)
+    elif org is None:
+        org = Organization(id=organization_id, name="Default Organization")
         db.add(org)
-    else:
-        org.webhook_url = config.url
-        if org.settings is None:
-            org.settings = {}
-        org.settings["webhook_events"] = config.events
+
+    org.webhook_url = config.url
+    org.settings = {**(org.settings or {}), "webhook_events": config.events}
 
     return {
         "message": "Webhook configured",
@@ -55,12 +48,11 @@ async def configure_webhook(
 
 @router.get("/webhook")
 async def get_webhook_config(
-    organization_id: str = "default",
+    organization_id: OrganizationID = DEFAULT_ORGANIZATION_ID,
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     """Get current webhook configuration."""
-    result = await db.execute(select(Organization).where(Organization.id == organization_id))
-    org = result.scalar_one_or_none()
+    org = await db.get(Organization, organization_id)
 
     if not org or not org.webhook_url:
         return {"configured": False, "url": None, "events": []}

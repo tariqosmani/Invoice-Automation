@@ -5,9 +5,18 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field, ValidationInfo, field_validator
+from sqlalchemy import Numeric, String
+
+from app.models.extracted_data import ExtractedData
+from app.models.organization import DEFAULT_ORGANIZATION_ID
+
+OrganizationID = Annotated[
+    uuid.UUID,
+    BeforeValidator(lambda value: DEFAULT_ORGANIZATION_ID if value == "default" else value),
+]
 
 # ─── Line Items ───────────────────────────────────────────────────
 
@@ -137,8 +146,46 @@ class UploadResponse(BaseModel):
 
 class FieldCorrection(BaseModel):
     field_name: str = Field(..., description="Name of the field being corrected")
-    corrected_value: Optional[str] = Field(None, description="Human-provided correct value")
+    corrected_value: str | date | Decimal | None = Field(
+        None, description="Human-provided correct value"
+    )
     reviewer_notes: Optional[str] = None
+
+    @field_validator("field_name")
+    @classmethod
+    def allow_extracted_fields(cls, value: str) -> str:
+        if value not in ExtractedDataResponse.model_fields or value in {"id", "invoice_id"}:
+            raise ValueError("Field is not an editable invoice field")
+        return value
+
+    @field_validator("corrected_value", mode="before")
+    @classmethod
+    def convert_value(cls, value, info: ValidationInfo):
+        if value is None or "field_name" not in info.data:
+            return value
+        column_type = ExtractedData.__table__.c[info.data["field_name"]].type
+        if column_type.python_type is date:
+            if not isinstance(value, str):
+                raise ValueError("Expected an ISO date in YYYY-MM-DD format")
+            return date.fromisoformat(value)
+        if isinstance(column_type, Numeric):
+            from pydantic import TypeAdapter
+
+            return TypeAdapter(
+                Annotated[
+                    Decimal,
+                    Field(max_digits=column_type.precision, decimal_places=column_type.scale),
+                ]
+            ).validate_python(value)
+        if not isinstance(value, str):
+            raise ValueError("Expected text")
+        if (
+            isinstance(column_type, String)
+            and column_type.length
+            and len(value) > column_type.length
+        ):
+            raise ValueError(f"Text must be at most {column_type.length} characters")
+        return value
 
 
 class ReviewRequest(BaseModel):

@@ -124,7 +124,9 @@ async def list_invoices(
     if source:
         query = query.where(Invoice.source == source)
     if vendor_name:
-        query = query.where(ExtractedData.vendor_name.ilike(f"%{vendor_name}%"))
+        query = query.join(Invoice.extracted_data).where(
+            ExtractedData.vendor_name.ilike(f"%{vendor_name}%")
+        )
     if needs_review is not None:
         query = query.where(Invoice.needs_review == needs_review)
     if is_duplicate is not None:
@@ -254,9 +256,15 @@ async def get_dashboard_stats(
     }
 
     # 2. Average processing time (seconds)
-    time_q = select(
-        func.avg(func.extract("epoch", Invoice.processed_at - Invoice.created_at))
-    ).where(
+    if db.get_bind().dialect.name == "sqlite":
+        elapsed = (
+            func.julianday(Invoice.processed_at) - func.julianday(Invoice.created_at)
+        ) * 86400
+        month_key = func.strftime("%Y-%m", Invoice.created_at)
+    else:
+        elapsed = func.extract("epoch", Invoice.processed_at - Invoice.created_at)
+        month_key = func.to_char(func.date_trunc("month", Invoice.created_at), "YYYY-MM")
+    time_q = select(func.avg(elapsed)).where(
         Invoice.processed_at.isnot(None),
         Invoice.status.in_(["done", "needs_review"]),
     )
@@ -295,19 +303,19 @@ async def get_dashboard_stats(
     twelve_months_ago = date.today() - timedelta(days=365)
     monthly_q = (
         select(
-            func.date_trunc("month", Invoice.created_at).label("month"),
+            month_key.label("month"),
             func.sum(ExtractedData.grand_total).label("total"),
             func.count().label("count"),
         )
         .outerjoin(ExtractedData, Invoice.id == ExtractedData.invoice_id)
         .where(Invoice.created_at >= twelve_months_ago)
-        .group_by(func.date_trunc("month", Invoice.created_at))
-        .order_by(func.date_trunc("month", Invoice.created_at))
+        .group_by(month_key)
+        .order_by(month_key)
     )
     monthly_result = await db.execute(monthly_q)
     monthly_spend = [
         {
-            "month": row.month.strftime("%Y-%m") if row.month else "unknown",
+            "month": row.month,
             "total": float(row.total) if row.total else 0.0,
             "count": row.count,
         }
@@ -399,31 +407,40 @@ async def review_invoice(
     db: AsyncSession = Depends(get_session),
 ) -> ReviewResponse:
     """Human review: correct extracted fields and confirm."""
-    result = await db.execute(select(Invoice).where(Invoice.id == invoice_id))
+    result = await db.execute(
+        select(Invoice)
+        .where(Invoice.id == invoice_id)
+        .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
+    )
     invoice = result.scalar_one_or_none()
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    corrections_applied = 0
+    if request.corrections and invoice.extracted_data is None:
+        invoice.extracted_data = ExtractedData()
+    ed = invoice.extracted_data
     for correction in request.corrections:
+        value = correction.corrected_value
+        value_text = str(value) if value is not None else None
+        previous_value = getattr(ed, correction.field_name)
         # Find existing confidence record or create one
         conf_q = select(ExtractionConfidence).where(
             ExtractionConfidence.invoice_id == invoice_id,
             ExtractionConfidence.field_name == correction.field_name,
         )
         conf_result = await db.execute(conf_q)
-        confidence = conf_result.scalar_one_or_none()
+        confidence = conf_result.scalars().first()
 
         if confidence:
-            confidence.corrected_value = correction.corrected_value
+            confidence.corrected_value = value_text
             confidence.reviewed = True
             confidence.reviewer_notes = correction.reviewer_notes
         else:
             confidence = ExtractionConfidence(
                 invoice_id=invoice_id,
                 field_name=correction.field_name,
-                value=correction.corrected_value,
-                corrected_value=correction.corrected_value,
+                value=str(previous_value) if previous_value is not None else None,
+                corrected_value=value_text,
                 confidence=1.0,
                 method="rule",
                 reviewed=True,
@@ -431,15 +448,11 @@ async def review_invoice(
             )
             db.add(confidence)
 
-        # Also update extracted_data if the field exists
-        ed = invoice.extracted_data
-        if ed and hasattr(ed, correction.field_name):
-            try:
-                setattr(ed, correction.field_name, correction.corrected_value)
-            except (AttributeError, TypeError):
-                pass
+        setattr(ed, correction.field_name, value)
+        if correction.field_name == "due_date":
+            invoice.due_date = value
 
-        corrections_applied += 1
+    corrections_applied = len(request.corrections)
 
     # Mark as done
     invoice.status = InvoiceStatus.done
@@ -455,17 +468,13 @@ async def review_invoice(
             message=f"Human review: {corrections_applied} corrections applied",
         )
     )
+    await db.flush()
 
     if settings.xero_enabled:
         from app.services.xero_sync import push_invoice_to_xero
 
         await db.commit()
         try:
-            invoice = await db.scalar(
-                select(Invoice)
-                .where(Invoice.id == invoice_id)
-                .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
-            )
             await push_invoice_to_xero(db, invoice)
             await db.commit()
         except Exception as exc:

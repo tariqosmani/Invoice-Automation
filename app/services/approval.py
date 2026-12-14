@@ -195,15 +195,13 @@ def _fire_approval_webhook(invoice_id: str, action: str, invoice) -> None:
     """Fire webhook for approval events (fire-and-forget)."""
     try:
         import httpx
-        from sqlalchemy import select
 
         from app.database import async_session_factory
-        from app.models.organization import Organization
+        from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
 
         async def _get_webhook_url():
             async with async_session_factory() as s:
-                result = await s.execute(select(Organization).where(Organization.id == "default"))
-                org = result.scalar_one_or_none()
+                org = await s.get(Organization, invoice.organization_id or DEFAULT_ORGANIZATION_ID)
                 return org.webhook_url if org else None
 
         webhook_url = asyncio.run(_get_webhook_url())

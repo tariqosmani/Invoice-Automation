@@ -79,7 +79,6 @@ Remove each line when it is fixed. Tests pass despite these, because none runs t
 
 1. `workers/invoice_worker.py`: `_get_invoice` returns an invoice from a closed session, so final status is never saved (invoices stay `pending`).
 3. Same file: payment terms and approval steps fail on a lazy load.
-5. Errors (500) on invoice stats, review with corrections, and webhook settings.
 7. `services/email_monitor.py`: never commits, so invoices from the Celery email check are lost.
 8. `/storage` is served without login.
-9. Duplicate detection is never called; the vendor name filter is missing a join; Celery beat uses queues no worker reads.
+9. Duplicate detection is never called; Celery beat uses queues no worker reads.

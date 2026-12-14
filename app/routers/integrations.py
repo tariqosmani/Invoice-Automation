@@ -14,7 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_api_key
 from app.database import get_session
+from app.models.organization import DEFAULT_ORGANIZATION_ID
 from app.models.xero_credential import XeroCredential
+from app.schemas import OrganizationID
+from app.services.ingestion import ensure_default_organization
 from app.services.xero_sync import (
     build_authorization_url,
     exchange_code_for_tokens,
@@ -25,10 +28,10 @@ from app.services.xero_sync import (
 logger = logging.getLogger(__name__)
 
 _OAUTH_STATE_TTL = timedelta(minutes=10)
-_oauth_states: dict[str, tuple[str, str, datetime]] = {}
+_oauth_states: dict[str, tuple[uuid.UUID, str, datetime]] = {}
 
 
-def _remember_oauth_state(state: str, organization_id: str, code_verifier: str) -> None:
+def _remember_oauth_state(state: str, organization_id: uuid.UUID, code_verifier: str) -> None:
     now = datetime.now(timezone.utc)
     for key, (_, _, created_at) in list(_oauth_states.items()):
         if now - created_at > _OAUTH_STATE_TTL:
@@ -36,7 +39,7 @@ def _remember_oauth_state(state: str, organization_id: str, code_verifier: str) 
     _oauth_states[state] = (organization_id, code_verifier, now)
 
 
-def _consume_oauth_state(state: str, organization_id: str, code_verifier: str) -> bool:
+def _consume_oauth_state(state: str, organization_id: uuid.UUID, code_verifier: str) -> bool:
     record = _oauth_states.pop(state, None)
     if record is None:
         return False
@@ -80,7 +83,7 @@ class XeroTenantSelectRequest(BaseModel):
 
 @router.get("/xero/connect", response_model=XeroConnectResponse)
 async def xero_connect(
-    organization_id: str = Query("default"),
+    organization_id: OrganizationID = Query(DEFAULT_ORGANIZATION_ID),
 ) -> XeroConnectResponse:
     """Start Xero OAuth2 PKCE flow."""
     from app.config import settings
@@ -104,7 +107,7 @@ class XeroSubmitCode(BaseModel):
     code: str
     code_verifier: str
     state: str
-    organization_id: str = "default"
+    organization_id: OrganizationID = DEFAULT_ORGANIZATION_ID
 
 
 @router.post("/xero/callback")
@@ -120,25 +123,23 @@ async def xero_callback(
     if not _consume_oauth_state(body.state, body.organization_id, body.code_verifier):
         raise HTTPException(status_code=400, detail="Invalid or expired OAuth state")
 
-    org_uuid = (
-        uuid.UUID(body.organization_id) if body.organization_id != "default" else uuid.UUID(int=0)
-    )
-    if not await exchange_code_for_tokens(db, org_uuid, body.code, body.code_verifier):
+    if body.organization_id == DEFAULT_ORGANIZATION_ID:
+        await ensure_default_organization(db)
+    if not await exchange_code_for_tokens(db, body.organization_id, body.code, body.code_verifier):
         raise HTTPException(status_code=502, detail="Failed to exchange Xero authorization code")
     return {"message": "Xero integration connected successfully"}
 
 
-async def _get_credential(organization_id: str, db: AsyncSession) -> XeroCredential | None:
-    org_uuid = uuid.UUID(organization_id) if organization_id != "default" else uuid.UUID(int=0)
+async def _get_credential(organization_id: uuid.UUID, db: AsyncSession) -> XeroCredential | None:
     result = await db.execute(
-        select(XeroCredential).where(XeroCredential.organization_id == org_uuid)
+        select(XeroCredential).where(XeroCredential.organization_id == organization_id)
     )
     return result.scalar_one_or_none()
 
 
 @router.get("/xero/status", response_model=XeroStatusResponse)
 async def xero_status(
-    organization_id: str = Query("default"),
+    organization_id: OrganizationID = Query(DEFAULT_ORGANIZATION_ID),
     db: AsyncSession = Depends(get_session),
 ) -> XeroStatusResponse:
     """Check Xero connection status without returning tokens."""
@@ -154,7 +155,7 @@ async def xero_status(
 
 @router.get("/xero/tenants", response_model=list[XeroTenantInfo])
 async def xero_list_tenants(
-    organization_id: str = Query("default"),
+    organization_id: OrganizationID = Query(DEFAULT_ORGANIZATION_ID),
     db: AsyncSession = Depends(get_session),
 ) -> list[XeroTenantInfo]:
     """List authorised Xero organisations for the selected organization."""
@@ -180,7 +181,7 @@ async def xero_list_tenants(
 @router.post("/xero/tenants/select")
 async def xero_select_tenant(
     body: XeroTenantSelectRequest,
-    organization_id: str = Query("default"),
+    organization_id: OrganizationID = Query(DEFAULT_ORGANIZATION_ID),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     """Switch the active Xero tenant after validating authorisation."""

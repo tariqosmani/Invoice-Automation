@@ -614,12 +614,14 @@ def deliver_webhook_task(self, invoice_id: str) -> dict | None:
 
     try:
         from app.database import async_session_factory
-        from app.models.organization import Organization
+        from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
 
         async def _fetch_webhook_url() -> str | None:
             async with async_session_factory() as s:
-                result = await s.execute(select(Organization).where(Organization.id == "default"))
-                org = result.scalar_one_or_none()
+                org_id = await s.scalar(
+                    select(Invoice.organization_id).where(Invoice.id == uuid.UUID(invoice_id))
+                )
+                org = await s.get(Organization, org_id or DEFAULT_ORGANIZATION_ID)
                 return org.webhook_url if org else None
 
         webhook_url = asyncio.run(_fetch_webhook_url())
