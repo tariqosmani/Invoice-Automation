@@ -74,6 +74,18 @@ class InvalidExtractionError(Exception):
     """The model did not produce a usable extraction after one retry."""
 
 
+def _move_pre_tax_amounts(invoice: InvoiceExtraction) -> None:
+    """Models often file a plain "Amount" column as gross. The subtotal shows which it is."""
+    lines = invoice.line_items
+    if invoice.subtotal is None or any(
+        line.net_amount is not None or line.gross_amount is None for line in lines
+    ):
+        return
+    if abs(sum(line.gross_amount for line in lines) - invoice.subtotal) <= 0.01:
+        for line in lines:
+            line.net_amount, line.gross_amount = line.gross_amount, None
+
+
 def extract_invoice_data(image_bytes_list: list[bytes]) -> dict[str, Any]:
     """Extract and validate the model's response before mapping it to database fields."""
     logger.info("Extracting invoice data from %d image(s)", len(image_bytes_list))
@@ -86,6 +98,8 @@ def extract_invoice_data(image_bytes_list: list[bytes]) -> dict[str, Any]:
             if attempt == 1:
                 raise InvalidExtractionError("Model returned invalid invoice data twice") from None
             logger.warning("Invalid invoice extraction response. Retrying once.")
+
+    _move_pre_tax_amounts(parsed)
 
     return {
         "extracted_data": parsed.model_dump(exclude={"line_items", "confidence_scores"}),
