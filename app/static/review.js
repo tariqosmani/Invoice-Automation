@@ -6,6 +6,17 @@ const FIELDS = [
   "vendor_bank_iban", "vendor_bank_account", "vendor_bank_swift", "vendor_email", "customer_name",
 ];
 const LOW = 0.8;
+const REASONS = {
+  same_file: "Same file as another invoice",
+  same_number: "Same vendor and invoice number",
+  similar_invoice: "Similar invoice already exists",
+  bank_changed: "Bank details differ",
+  unusual_amount: "Unusual amount",
+  totals: "Totals do not add up",
+  po_mismatch: "Does not match the purchase order",
+  processing_failed: "Processing failed",
+  checks_or_low_confidence: "Failed checks or low confidence",
+};
 let page = 1;
 let current = null;
 let original = {};
@@ -18,8 +29,9 @@ function element(tag, text, className) {
 }
 
 function show(view) {
-  for (const id of ["login", "list", "detail"]) $(id).hidden = id !== view;
-  $("back").hidden = view !== "detail";
+  for (const id of ["login", "list", "stats", "detail"]) $(id).hidden = id !== view;
+  $("back").hidden = view !== "detail" && view !== "stats";
+  $("showstats").hidden = view !== "list";
   $("signout").hidden = view === "login";
 }
 
@@ -75,6 +87,47 @@ async function loadList() {
   show("list");
 }
 
+const percent = (value) => (value === null ? "-" : `${Math.round(value * 100)}%`);
+const dollars = (value) => (value === null ? "cost unknown" : `$${value.toFixed(4)}`);
+const count = (value) => Math.round(value).toLocaleString("en-US");
+
+function duration(hours) {
+  if (hours === null) return "-";
+  if (hours < 1) return `${Math.round(hours * 60)} min`;
+  return hours < 48 ? `${hours.toFixed(1)} h` : `${(hours / 24).toFixed(1)} days`;
+}
+
+async function loadStats() {
+  const { operations: ops } = await api("/stats");
+  $("basis").textContent = `${ops.finished} finished invoice(s), all time.`;
+  $("tiles").replaceChildren(...[
+    ["Touchless rate", percent(ops.touchless_rate), "No person touched it"],
+    ["Exception rate", percent(ops.exception_rate), "Had a problem"],
+    ["On hold now", ops.held, "Need review or failed"],
+    ["Receipt to approval", duration(ops.avg_hours_to_approval), `Average of ${ops.approval_count} approved`],
+    ["AI tokens per invoice", ops.avg_tokens === null ? "unknown" : count(ops.avg_tokens),
+      `Known for ${ops.usage_known}, unknown for ${ops.usage_unknown}`],
+    ["AI cost per invoice", dollars(ops.avg_cost_usd), "Estimate from the set prices"],
+  ].map(([name, value, note]) => {
+    const tile = document.createElement("div");
+    const number = element("dd", value);
+    number.append(element("small", note));
+    tile.append(element("dt", name), number);
+    return tile;
+  }));
+  $("holds").replaceChildren(...ops.hold_reasons.map((hold) => {
+    const row = document.createElement("tr");
+    row.append(element("td", REASONS[hold.reason] || hold.reason), element("td", hold.count));
+    return row;
+  }));
+  if (!ops.hold_reasons.length) {
+    const row = document.createElement("tr");
+    row.append(element("td", "Nothing is on hold."), element("td", 0));
+    $("holds").append(row);
+  }
+  show("stats");
+}
+
 async function openInvoice(id) {
   const [invoice, log] = await Promise.all([api("/" + id), api(`/${id}/log`)]);
   current = id;
@@ -83,6 +136,12 @@ async function openInvoice(id) {
   $("state").textContent =
     `Status: ${invoice.status.replace("_", " ")}. Approval: ${invoice.approval_status.replaceAll("_", " ")}. ` +
     `Confidence: ${invoice.confidence_score === null ? "-" : Math.round(invoice.confidence_score * 100) + "%"}`;
+
+  const used = invoice.ai_usage;
+  $("usage").textContent = used
+    ? `AI tokens: ${count(used.input_tokens + used.output_tokens)} (${count(used.input_tokens)} in, ` +
+      `${count(used.output_tokens)} out). Estimate: ${dollars(used.estimated_cost_usd)}`
+    : "AI tokens: unknown";
 
   const reasons = log.filter((entry) =>
     ["failed", "needs_review"].includes(entry.status) ||
@@ -198,6 +257,7 @@ $("signout").addEventListener("click", () => {
   sessionStorage.removeItem("apiKey");
   show("login");
 });
+$("showstats").addEventListener("click", () => run(loadStats));
 $("back").addEventListener("click", () => run(loadList));
 $("filters").addEventListener("submit", (event) => {
   event.preventDefault();

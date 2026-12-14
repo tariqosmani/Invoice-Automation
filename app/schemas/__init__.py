@@ -125,6 +125,12 @@ class BankDetailsRequest(BankDetails):
 # ─── Invoice ──────────────────────────────────────────────────────
 
 
+class AIUsageTotals(BaseModel):
+    input_tokens: int
+    output_tokens: int
+    estimated_cost_usd: Optional[float]
+
+
 class InvoiceResponse(BaseModel):
     id: uuid.UUID
     organization_id: Optional[uuid.UUID] = None
@@ -146,6 +152,7 @@ class InvoiceResponse(BaseModel):
     risk_flags: list[RiskFlagResponse] = []
     vendor_id: Optional[uuid.UUID] = None
     vendor_record_bank: Optional[BankDetails] = None
+    ai_usage: Optional[AIUsageTotals] = None  # None: unknown
 
     extracted_data: Optional[ExtractedDataResponse] = None
     line_items: list[LineItemResponse] = []
@@ -261,6 +268,27 @@ class TopVendor(BaseModel):
     count: int
 
 
+class HoldReason(BaseModel):
+    reason: str
+    count: int
+
+
+class Operations(BaseModel):
+    """None means unknown or nothing to measure, never zero."""
+
+    finished: int
+    touchless_rate: Optional[float]
+    exception_rate: Optional[float]
+    held: int
+    hold_reasons: list[HoldReason]
+    avg_hours_to_approval: Optional[float]
+    approval_count: int
+    usage_known: int
+    usage_unknown: int
+    avg_tokens: Optional[float]
+    avg_cost_usd: Optional[float]
+
+
 class DashboardStats(BaseModel):
     total_invoices: int
     processed_today: int
@@ -276,6 +304,7 @@ class DashboardStats(BaseModel):
     top_vendors: list[TopVendor] = []
     monthly_spend: list[MonthlySpend] = []
     anomaly_rate: Optional[float] = None
+    operations: Operations
 
 
 # ─── Webhook Delivery ─────────────────────────────────────────────

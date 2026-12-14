@@ -66,6 +66,13 @@ async def _run_pipeline(invoice_id: str) -> dict:
 
 
 async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSession) -> dict:
+    from app.services.dashboard import record_ai_usage
+
+    async with record_ai_usage(session, invoice_id):
+        return await _run_steps(invoice_id, invoice, session)
+
+
+async def _run_steps(invoice_id: str, invoice: Invoice, session: AsyncSession) -> dict:
     result = {"status": "done", "confidence": 0.0, "errors": []}
 
     try:
@@ -227,6 +234,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         try:
             from app.models.approval_token import ApprovalToken
             from app.models.invoice import ApprovalStatus
+            from app.models.processing_log import ProcessingLog
             from app.services.approval import create_approval_token, send_approval_email
 
             threshold = settings.approval_threshold
@@ -268,6 +276,16 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 invoice.approval_status = ApprovalStatus.pending_approval
                 result["approval"] = {"status": "pending", "token": token[:8] + "..."}
             else:
+                if invoice.approval_status != ApprovalStatus.auto_approved:
+                    # Saved with the next log entry. The dashboard reads the approval time here.
+                    session.add(
+                        ProcessingLog(
+                            invoice_id=invoice.id,
+                            step="approval",
+                            status="auto_approved",
+                            message="Approved automatically",
+                        )
+                    )
                 invoice.approval_status = ApprovalStatus.auto_approved
                 result["approval"] = {"status": "auto_approved"}
         except Exception as exc:

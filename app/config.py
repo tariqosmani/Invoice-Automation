@@ -7,6 +7,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -75,6 +76,9 @@ class Settings(BaseSettings):
     custom_api_key: Optional[str] = None
     custom_api_base: Optional[str] = None
     custom_model: str = "gpt-4o"
+    # USD per million tokens. Unset means the dashboard shows "cost unknown".
+    ai_input_price_per_million: Optional[float] = Field(None, ge=0)
+    ai_output_price_per_million: Optional[float] = Field(None, ge=0)
 
     # OCR
     tesseract_cmd: str = "/usr/bin/tesseract"

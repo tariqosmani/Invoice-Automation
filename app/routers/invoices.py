@@ -38,6 +38,7 @@ from app.schemas import (
     UploadResponse,
 )
 from app.services.approval import send_approval_webhook
+from app.services.dashboard import operations_stats, usage_totals
 from app.services.ingestion import create_invoice_record
 from app.services.preprocessor import convert_to_images
 from app.services.risk import DUPLICATE_CODES, open_flags, run_risk_checks
@@ -374,6 +375,7 @@ async def get_dashboard_stats(
         top_vendors=top_vendors,
         monthly_spend=monthly_spend,
         anomaly_rate=anomaly_rate,
+        operations=await operations_stats(db),
     )
 
 
@@ -390,6 +392,7 @@ async def get_invoice(
         .options(selectinload(Invoice.confidence_scores))
         .options(selectinload(Invoice.processing_logs))
         .options(selectinload(Invoice.risk_flags))
+        .options(selectinload(Invoice.ai_usage))
         .where(Invoice.id == invoice_id)
     )
     invoice = result.scalar_one_or_none()
@@ -403,6 +406,7 @@ async def get_invoice(
     record = invoice.vendor_id and await db.get(VendorBankDetails, invoice.vendor_id)
 
     return InvoiceResponse(
+        ai_usage=usage_totals(invoice.ai_usage),
         risk_flags=sorted(invoice.risk_flags, key=lambda flag: (flag.created_at, flag.code)),
         vendor_id=invoice.vendor_id,
         vendor_record_bank=record,

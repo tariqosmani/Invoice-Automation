@@ -1,5 +1,6 @@
 """SQLAlchemy models."""
 
+from app.models.ai_usage import AIUsage
 from app.models.api_key import ApiKey
 from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
@@ -43,5 +44,6 @@ __all__ = [
     "Vendor",
     "VendorBankDetails",
     "RiskFlag",
+    "AIUsage",
     "WebhookDelivery",
 ]

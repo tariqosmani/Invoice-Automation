@@ -159,10 +159,12 @@ async def process_invoice_pipeline(invoice_id: str) -> dict:
             )
 
             # ── Step 2: AI Extraction ──
+            from app.services.dashboard import record_ai_usage
             from app.services.extractor import InvalidExtractionError, extract_invoice_data
 
             try:
-                extraction = extract_invoice_data(images)
+                async with record_ai_usage(session, invoice_id):
+                    extraction = extract_invoice_data(images)
             except InvalidExtractionError as exc:
                 invoice.status = InvoiceStatus.needs_review
                 invoice.needs_review = True

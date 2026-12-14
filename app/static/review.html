@@ -29,6 +29,11 @@
   .risk { border: 2px solid var(--warn); padding: 0 12px 8px; }
   .risk li { margin: 8px 0; }
   .risk li button { margin-left: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .tiles div { border: 1px solid var(--line); padding: 10px 12px; }
+  .tiles dt { font-size: 12px; }
+  .tiles dd { margin: 4px 0 0; font-size: 22px; overflow-wrap: anywhere; }
+  .tiles small { display: block; font-size: 12px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
   #message:not(:empty) { padding: 8px 16px; border-bottom: 1px solid var(--line); }
   @media (max-width: 800px) { .detail { grid-template-columns: minmax(0, 1fr); } }
@@ -38,6 +43,7 @@
 <header>
   <h1>Invoice review</h1>
   <button id="back" hidden>Back to list</button>
+  <button id="showstats" hidden>Dashboard</button>
   <button id="signout" hidden>Forget key</button>
 </header>
 <div id="message" role="status"></div>
@@ -80,11 +86,24 @@
     </div>
   </section>
 
+  <section id="stats" hidden>
+    <h2>Dashboard</h2>
+    <p id="basis"></p>
+    <dl class="tiles" id="tiles"></dl>
+    <h3>Why invoices are on hold now</h3>
+    <p>One invoice can have more than one reason.</p>
+    <table>
+      <thead><tr><th>Reason</th><th>Invoices</th></tr></thead>
+      <tbody id="holds"></tbody>
+    </table>
+  </section>
+
   <section id="detail" class="detail" hidden>
     <div class="pages" id="pages"></div>
     <div>
       <h2 id="title"></h2>
       <p id="state"></p>
+      <p id="usage"></p>
       <ul class="reasons" id="reasons"></ul>
       <section id="risk" class="risk" hidden>
         <h3>Risk flags</h3>

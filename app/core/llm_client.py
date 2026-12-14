@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from base64 import b64encode
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -13,6 +14,18 @@ import httpx
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+# One (input_tokens, output_tokens) per model reply, for whoever set the list.
+# A context variable, so parallel invoices do not mix (asyncio.to_thread copies it).
+usage_log: ContextVar[list | None] = ContextVar("usage_log", default=None)
+
+
+def _record_usage(input_tokens: int | None, output_tokens: int | None) -> None:
+    calls = usage_log.get()
+    if calls is not None:
+        known = input_tokens is not None and output_tokens is not None
+        calls.append((input_tokens, output_tokens) if known else (None, None))
+
 
 EXTRACTION_SYSTEM_PROMPT = (
     """You are an invoice extraction specialist. """
@@ -130,6 +143,7 @@ class LLMClient:
         data = resp.json()
         usage = data.get("usage") or {}
         self.tokens_used += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
+        _record_usage(usage.get("input_tokens"), usage.get("output_tokens"))
 
         # Extract text content from response
         text_blocks = [b["text"] for b in data.get("content", []) if b.get("type") == "text"]
@@ -165,22 +179,27 @@ class LLMClient:
 
         if "text/event-stream" in content_type:
             # Handle SSE streaming response — accumulate deltas
-            content = self._parse_sse_response(resp.text)
+            content, usage = self._parse_sse_response(resp.text)
+            self.tokens_used += usage.get("total_tokens", 0)
+            _record_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
         else:
             # Standard JSON response
             data = resp.json()
-            self.tokens_used += (data.get("usage") or {}).get("total_tokens", 0)
+            usage = data.get("usage") or {}
+            self.tokens_used += usage.get("total_tokens", 0)
+            _record_usage(usage.get("prompt_tokens"), usage.get("completion_tokens"))
             content = data["choices"][0]["message"]["content"]
 
         return self._parse_response(content)
 
-    def _parse_sse_response(self, text: str) -> str:
+    def _parse_sse_response(self, text: str) -> tuple[str, dict]:
         """Parse an SSE (server-sent events) response and accumulate content deltas.
 
         Each line looks like: data: {"choices":[{"delta":{"content":"..."},...}]}
         Ends with: data: [DONE]
         """
         content_parts: list[str] = []
+        usage: dict = {}
         for line in text.splitlines():
             line = line.strip()
             if not line.startswith("data: "):
@@ -190,6 +209,7 @@ class LLMClient:
                 break
             try:
                 chunk = json.loads(data_str)
+                usage = chunk.get("usage") or usage
                 choices = chunk.get("choices", [])
                 for choice in choices:
                     delta = choice.get("delta", {})
@@ -198,7 +218,7 @@ class LLMClient:
                         content_parts.append(content)
             except json.JSONDecodeError:
                 continue
-        return "".join(content_parts)
+        return "".join(content_parts), usage
 
     def _parse_response(self, text: str) -> dict[str, Any]:
         """Parse JSON from LLM response (handles markdown code fences)."""
