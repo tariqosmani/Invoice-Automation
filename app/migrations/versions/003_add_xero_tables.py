@@ -48,20 +48,17 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("organization_id"),
+        sa.ForeignKeyConstraint(
+            ["organization_id"],
+            ["organizations.id"],
+            name="fk_xero_credentials_organization_id",
+        ),
     )
     op.create_index(
         op.f("ix_xero_credentials_organization_id"),
         "xero_credentials",
         ["organization_id"],
     )
-    op.create_foreign_key(
-        "fk_xero_credentials_organization_id",
-        "xero_credentials",
-        "organizations",
-        ["organization_id"],
-        ["id"],
-    )
-
     # Add xero_invoice_id to invoices
     op.add_column(
         "invoices",
@@ -80,11 +77,6 @@ def downgrade() -> None:
     op.drop_column("invoices", "xero_invoice_id")
 
     # Drop table
-    op.drop_constraint(
-        "fk_xero_credentials_organization_id",
-        "xero_credentials",
-        type_="foreignkey",
-    )
     op.drop_index(
         op.f("ix_xero_credentials_organization_id"),
         table_name="xero_credentials",

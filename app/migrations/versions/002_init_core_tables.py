@@ -250,10 +250,6 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_extracted_data_invoice_id"), "extracted_data", ["invoice_id"])
-    op.create_index(op.f("ix_extracted_data_vendor_name"), "extracted_data", ["vendor_name"])
-    op.create_index(op.f("ix_extracted_data_grand_total"), "extracted_data", ["grand_total"])
-    op.create_index(op.f("ix_extracted_data_vendor_id"), "extracted_data", ["vendor_id"])
-    op.create_index(op.f("ix_extracted_data_invoice_number"), "extracted_data", ["invoice_number"])
 
     # ---------------------------------------------------------------
     # 6. line_items
@@ -395,11 +391,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
     )
-    op.create_index(
-        op.f("ix_webhook_deliveries_organization_id"), "webhook_deliveries", ["organization_id"]
-    )
     op.create_index(op.f("ix_webhook_deliveries_invoice_id"), "webhook_deliveries", ["invoice_id"])
-    op.create_index(op.f("ix_webhook_deliveries_status"), "webhook_deliveries", ["status"])
 
 
 def downgrade() -> None:
@@ -416,10 +408,13 @@ def downgrade() -> None:
     op.drop_table("vendors")
     op.drop_table("organizations")
 
-    # Drop enum types
-    op.execute("DROP TYPE IF EXISTS po_status")
-    op.execute("DROP TYPE IF EXISTS payment_status")
-    op.execute("DROP TYPE IF EXISTS po_match_status")
-    op.execute("DROP TYPE IF EXISTS approval_status")
-    op.execute("DROP TYPE IF EXISTS invoice_source")
-    op.execute("DROP TYPE IF EXISTS invoice_status")
+    # Drop enum types (PostgreSQL only; SQLite has none)
+    for name in (
+        "po_status",
+        "payment_status",
+        "po_match_status",
+        "approval_status",
+        "invoice_source",
+        "invoice_status",
+    ):
+        sa.Enum(name=name).drop(op.get_bind(), checkfirst=True)
