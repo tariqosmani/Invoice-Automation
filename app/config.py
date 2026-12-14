@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     xero_client_id: Optional[str] = None
     xero_client_secret: Optional[str] = None
     xero_enabled: bool = False
+    xero_bill_account_code: str = ""
     xero_redirect_uri: str = "http://localhost:18080/xero-callback"
 
     # Approval Workflow

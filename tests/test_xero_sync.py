@@ -5,17 +5,25 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from xero_python.accounting import CurrencyCode
+from xero_python.exceptions import ApiException
 
+from app.config import settings
 from app.models.extracted_data import ExtractedData
-from app.models.invoice import Invoice, InvoiceStatus
+from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.line_item import LineItem
 from app.models.xero_credential import XeroCredential
+from app.services import xero_sync
 from app.services.xero_client import XeroClient, build_invoice_model
 from app.services.xero_sync import _build_xero_invoice
+
+
+@pytest.fixture(autouse=True)
+def bill_account(monkeypatch):
+    monkeypatch.setattr(settings, "xero_bill_account_code", "453", raising=False)
 
 
 class TestBuildXeroInvoice:
@@ -53,13 +61,14 @@ class TestBuildXeroInvoice:
         ]
 
         payload = _build_xero_invoice(invoice)
-        assert payload["Type"] == "ACCREC"
+        assert payload["Type"] == "ACCPAY"
         assert payload["Contact"]["Name"] == "Acme Corp"
-        assert payload["Reference"] == "INV-001"
+        assert payload["InvoiceNumber"] == "INV-001"
         assert payload["CurrencyCode"] == CurrencyCode.USD
         assert len(payload["LineItems"]) == 1
         assert payload["LineItems"][0]["Description"] == "Widget"
         assert payload["LineItems"][0]["Quantity"] == 2.0
+        assert payload["LineItems"][0]["AccountCode"] == "453"
 
     def test_no_extracted_data_raises(self):
         invoice = Invoice(
@@ -117,8 +126,7 @@ class TestBuildInvoiceModel:
             vendor_name="Acme Corp",
             invoice_number="INV-001",
             issue_date=date(2025, 1, 15),
-            due_date=date(2025, 2, 15),
-            currency="USD",
+            currency="EUR",
             subtotal=Decimal("100.00"),
             tax_total=Decimal("10.00"),
             grand_total=Decimal("110.00"),
@@ -135,10 +143,11 @@ class TestBuildInvoiceModel:
         ]
 
         sdk_invoice = build_invoice_model(invoice)
-        assert sdk_invoice.type == "ACCREC"
+        assert sdk_invoice.type == "ACCPAY"
         assert sdk_invoice.contact.name == "Acme Corp"
-        assert sdk_invoice.reference == "INV-001"
-        assert sdk_invoice.currency_code == CurrencyCode.USD
+        assert sdk_invoice.invoice_number == "INV-001"
+        assert sdk_invoice.currency_code == CurrencyCode.EUR
+        assert sdk_invoice.due_date == date(2025, 2, 14)
         assert sdk_invoice.status == "AUTHORISED"
         assert len(sdk_invoice.line_items) == 1
         assert sdk_invoice.line_items[0].description == "Widget"
@@ -181,6 +190,7 @@ class TestBuildInvoiceModel:
         sdk_invoice = build_invoice_model(invoice)
         assert len(sdk_invoice.line_items) == 1  # Default fallback
         assert sdk_invoice.line_items[0].description == "Services"
+        assert sdk_invoice.line_items[0].account_code == "453"
 
 
 class TestXeroClient:
@@ -285,3 +295,44 @@ class TestXeroClient:
         # Verify the call contained our invoice
         call_args = mock_api.create_invoices.call_args[1]
         assert call_args["xero_tenant_id"] == "tenant-123"
+        assert call_args["idempotency_key"] == str(invoice_id)
+
+        error = ApiException(
+            status=400,
+            reason="Invalid invoice",
+            http_resp=MagicMock(data="Expense account is invalid"),
+        )
+        mock_api.create_invoices.side_effect = error
+        with patch("app.services.xero_client.logger") as log:
+            assert client.push_invoice(invoice) is None
+        assert log.error.call_args.args[-1] == "Expense account is invalid"
+
+
+@pytest.mark.parametrize(
+    ("status", "approval", "existing_id", "account"),
+    [
+        (InvoiceStatus.needs_review, ApprovalStatus.approved, None, "453"),
+        (InvoiceStatus.done, ApprovalStatus.rejected, None, "453"),
+        (InvoiceStatus.done, ApprovalStatus.pending_approval, "existing", "453"),
+        (InvoiceStatus.done, ApprovalStatus.pending_approval, None, ""),
+    ],
+)
+async def test_xero_skips_before_looking_up_credentials(
+    monkeypatch, caplog, status, approval, existing_id, account
+):
+    monkeypatch.setattr(settings, "xero_enabled", True)
+    monkeypatch.setattr(settings, "xero_client_id", "mock-client")
+    monkeypatch.setattr(settings, "xero_bill_account_code", account)
+    credential = AsyncMock()
+    monkeypatch.setattr(xero_sync, "get_valid_credential", credential)
+    invoice = Invoice(
+        organization_id=uuid.UUID(int=0),
+        status=status,
+        approval_status=approval,
+        xero_invoice_id=existing_id,
+    )
+
+    assert await xero_sync.push_invoice_to_xero(None, invoice) is None
+    credential.assert_not_awaited()
+    if not account:
+        assert "XERO_BILL_ACCOUNT_CODE" in caplog.text

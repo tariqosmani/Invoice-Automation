@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from typing import Optional
@@ -11,6 +12,7 @@ from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.config import settings
 from app.core.auth import get_api_key
 from app.database import get_session
 from app.models.extracted_data import ExtractedData
@@ -29,6 +31,8 @@ from app.schemas import (
 )
 from app.services.ingestion import create_invoice_record
 from app.workers.invoice_worker import process_invoice_task
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/v1/invoices",
@@ -451,6 +455,22 @@ async def review_invoice(
             message=f"Human review: {corrections_applied} corrections applied",
         )
     )
+
+    if settings.xero_enabled:
+        from app.services.xero_sync import push_invoice_to_xero
+
+        await db.commit()
+        try:
+            invoice = await db.scalar(
+                select(Invoice)
+                .where(Invoice.id == invoice_id)
+                .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
+            )
+            await push_invoice_to_xero(db, invoice)
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            logger.warning("Xero bill sync failed after review of %s: %s", invoice_id, exc)
 
     return ReviewResponse(
         invoice_id=invoice_id,

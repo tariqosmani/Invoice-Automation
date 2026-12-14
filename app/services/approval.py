@@ -81,7 +81,7 @@ Please review and take action:
 This link expires in {APPROVAL_TOKEN_EXPIRY_HOURS} hours.
 """
 
-    _send_email(approver_email, subject, body)
+    _send_email(approver_email, subject, body, raise_on_error=True)
 
 
 def send_payment_reminder_email(
@@ -106,7 +106,7 @@ Please process payment before the due date.
     _send_email(recipient_email, subject, body)
 
 
-def _send_email(to_email: str, subject: str, body: str) -> None:
+def _send_email(to_email: str, subject: str, body: str, *, raise_on_error: bool = False) -> None:
     """Send an email via SMTP using configured settings."""
     if not settings.smtp_host:
         logger.warning("SMTP not configured — skipping email to %s: %s", to_email, subject)
@@ -128,6 +128,8 @@ def _send_email(to_email: str, subject: str, body: str) -> None:
         logger.info("Email sent to %s: %s", to_email, subject)
     except Exception:
         logger.exception("Failed to send email to %s: %s", to_email, subject)
+        if raise_on_error:
+            raise
 
 
 async def redeem_approval_token(

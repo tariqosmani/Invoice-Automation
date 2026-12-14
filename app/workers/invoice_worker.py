@@ -266,8 +266,9 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         except Exception as exc:
             await session.rollback()
             logger.warning("Approval workflow failed (non-fatal): %s", exc)
-            await _log_step(session, invoice_id, "approval", "failed", str(exc))
             invoice = await _load_invoice_with_extraction(session, invoice_id)
+            invoice.status = InvoiceStatus.needs_review
+            await _log_step(session, invoice_id, "approval", "failed", str(exc))
 
         # ── Done ──
         # Don't override status if PO matching already set it to needs_review
@@ -305,6 +306,22 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 await _sync_invoice_to_airtable(invoice)
             except Exception as exc:
                 logger.warning("Airtable sync failed (non-fatal): %s", exc)
+
+        if settings.xero_enabled and invoice.status == InvoiceStatus.done:
+            from app.services.xero_sync import push_invoice_to_xero
+
+            try:
+                invoice = await _load_invoice_with_extraction(session, invoice_id)
+                xero_id = await push_invoice_to_xero(session, invoice)
+                if xero_id:
+                    await _log_step(
+                        session, invoice_id, "xero_sync", "success", f"Bill ID {xero_id}"
+                    )
+                else:
+                    await session.commit()
+            except Exception as exc:
+                await session.rollback()
+                logger.warning("Xero bill sync failed for %s: %s", invoice_id, exc)
 
     except Exception as exc:
         await session.rollback()

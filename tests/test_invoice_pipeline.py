@@ -1,6 +1,6 @@
 """Exercise the worker from a saved invoice through its database results."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 from io import BytesIO
 from unittest.mock import AsyncMock, Mock
 
@@ -15,9 +15,11 @@ from app.database import async_session_factory
 from app.models.approval_token import ApprovalToken
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.line_item import LineItem
+from app.models.organization import Organization
 from app.models.po_match import POMatch
 from app.models.processing_log import ProcessingLog
 from app.models.purchase_order import PurchaseOrder
+from app.models.xero_credential import XeroCredential
 from app.services import airtable_sync, approval, vendor_matching, xero_sync
 from app.services.extractor import EXTRACTION_SCHEMA
 from app.workers import invoice_worker
@@ -88,6 +90,75 @@ async def test_pipeline_syncs_final_status_to_airtable(pipeline_invoice, monkeyp
     assert payload["status"] == result["status"] == "done"
     assert payload["confidence_score"] == result["confidence"]
     push.assert_not_awaited()
+
+
+@pytest_asyncio.fixture
+async def xero_push(pipeline_invoice, monkeypatch):
+    invoice_id, _, _ = pipeline_invoice
+    monkeypatch.setattr(settings, "xero_enabled", True)
+    monkeypatch.setattr(settings, "xero_client_id", "mock-client")
+    monkeypatch.setattr(settings, "xero_bill_account_code", "453", raising=False)
+    sdk_push = Mock(return_value="mock-bill-id")
+    monkeypatch.setattr(xero_sync.XeroClient, "push_invoice", sdk_push)
+    async with async_session_factory() as session:
+        saved = await session.get(Invoice, invoice_id)
+        organization = Organization(name="Mock company")
+        session.add(organization)
+        await session.flush()
+        saved.organization_id = organization.id
+        session.add(
+            XeroCredential(
+                organization_id=organization.id,
+                access_token="fake",
+                refresh_token="fake",
+                tenant_id="mock-tenant",
+                token_expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+            )
+        )
+        await session.commit()
+    return sdk_push
+
+
+async def test_pipeline_pushes_once_without_waiting_for_approval(
+    pipeline_invoice, xero_push, monkeypatch
+):
+    invoice_id, _, _ = pipeline_invoice
+    monkeypatch.setattr(settings, "approval_threshold", 0)
+    monkeypatch.setattr(approval, "send_approval_email", Mock())
+    await invoice_worker._run_pipeline(str(invoice_id))
+    await invoice_worker._run_pipeline(str(invoice_id))
+    xero_push.assert_called_once()
+    async with async_session_factory() as session:
+        saved = await session.get(Invoice, invoice_id)
+        assert saved.approval_status == ApprovalStatus.pending_approval
+        assert saved.xero_invoice_id == "mock-bill-id"
+
+
+async def test_human_review_pushes_held_invoice(pipeline_invoice, xero_push, monkeypatch, client):
+    invoice_id, _, _ = pipeline_invoice
+    monkeypatch.setattr(settings, "confidence_threshold", 0.99)
+    result = await invoice_worker._run_pipeline(str(invoice_id))
+    assert result["status"] == "needs_review"
+    xero_push.assert_not_called()
+
+    response = await client.patch(f"/api/v1/invoices/{invoice_id}/review", json={"corrections": []})
+
+    assert response.status_code == 200
+    xero_push.assert_called_once()
+
+
+async def test_approval_error_holds_invoice_and_blocks_xero(
+    pipeline_invoice, xero_push, monkeypatch
+):
+    invoice_id, _, _ = pipeline_invoice
+    monkeypatch.setattr(settings, "approval_threshold", 0)
+    monkeypatch.setattr(settings, "smtp_host", "smtp.invalid")
+    monkeypatch.setattr(approval.smtplib, "SMTP", Mock(side_effect=OSError("SMTP failed")))
+
+    result = await invoice_worker._run_pipeline(str(invoice_id))
+
+    assert result["status"] == "needs_review"
+    xero_push.assert_not_called()
 
 
 async def test_pipeline_holds_invoice_after_two_invalid_model_replies(pipeline_invoice):

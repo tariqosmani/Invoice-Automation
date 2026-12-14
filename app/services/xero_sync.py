@@ -6,6 +6,7 @@ tokens (PKCE Desktop flow or standard Web app flow) via async DB access.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -20,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from xero_python.accounting import Invoice as SdkInvoice  # noqa: N812 — for attribute_map
 
 from app.config import settings
-from app.models.invoice import Invoice
+from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.xero_credential import XeroCredential
 from app.services.xero_client import (
     XeroClient,
@@ -263,6 +264,17 @@ async def push_invoice_to_xero(
     if not settings.xero_enabled:
         return None
 
+    if (
+        invoice.status != InvoiceStatus.done
+        or invoice.approval_status == ApprovalStatus.rejected
+        or invoice.xero_invoice_id
+    ):
+        return None
+
+    if not settings.xero_bill_account_code.strip():
+        logger.warning("XERO_BILL_ACCOUNT_CODE is empty. Skipping Xero bill for %s", invoice.id)
+        return None
+
     if not settings.xero_client_id:
         logger.warning("Xero enabled but client_id not configured")
         return None
@@ -282,8 +294,18 @@ async def push_invoice_to_xero(
         return None
 
     # Refresh token if needed (async)
-    await refresh_access_token(db, credential)
+    try:
+        await refresh_access_token(db, credential)
+    except httpx.HTTPStatusError as exc:
+        logger.error("Xero token refresh failed: %s", exc.response.text)
+        return None
+    except httpx.RequestError as exc:
+        logger.error("Xero token refresh failed: %s", exc)
+        return None
 
-    # Use the SDK (synchronous, which is fine inside a Celery worker context)
     client = XeroClient(credential)
-    return client.push_invoice(invoice)
+    xero_id = await asyncio.to_thread(client.push_invoice, invoice)
+    if xero_id:
+        invoice.xero_invoice_id = xero_id
+        await db.flush()
+    return xero_id

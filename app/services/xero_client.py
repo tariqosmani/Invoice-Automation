@@ -8,6 +8,7 @@ invoices via the Xero Accounting API.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any, Optional
 from uuid import UUID
 
@@ -27,7 +28,7 @@ from xero_python.accounting import (
 from xero_python.api_client import ApiClient
 from xero_python.api_client.configuration import Configuration
 from xero_python.api_client.oauth2 import OAuth2Token
-from xero_python.exceptions import AccountingBadRequestException
+from xero_python.exceptions import ApiException
 from xero_python.identity import IdentityApi
 
 from app.config import settings
@@ -35,10 +36,6 @@ from app.models.invoice import Invoice
 from app.models.xero_credential import XeroCredential
 
 logger = logging.getLogger(__name__)
-
-# Default sales account code used when pushing invoices to Xero.
-DEFAULT_SALES_ACCOUNT_CODE = "200"
-
 
 # ─── Token Management (async, DB-backed) ──────────────────────────────
 
@@ -118,7 +115,7 @@ async def refresh_access_token(
 
 def build_invoice_model(
     invoice: Invoice,
-    sales_account_code: str = DEFAULT_SALES_ACCOUNT_CODE,
+    bill_account_code: str | None = None,
 ) -> SdkInvoice:
     """Map our DB ``Invoice`` + extracted data to an SDK ``Invoice`` model.
 
@@ -130,6 +127,9 @@ def build_invoice_model(
     ed = invoice.extracted_data
     if not ed:
         raise ValueError(f"Invoice {invoice.id} has no extracted data")
+    account_code = (bill_account_code or settings.xero_bill_account_code).strip()
+    if not account_code:
+        raise ValueError("XERO_BILL_ACCOUNT_CODE is empty")
 
     line_items = invoice.line_items or []
 
@@ -138,10 +138,10 @@ def build_invoice_model(
         sdk_line_items.append(
             LineItem(
                 description=item.description or "",
-                quantity=float(item.quantity) if item.quantity else 1.0,
-                unit_amount=float(item.unit_price) if item.unit_price else 0.0,
-                tax_amount=float(item.tax_amount) if item.tax_amount else None,
-                account_code=sales_account_code,
+                quantity=float(item.quantity) if item.quantity is not None else 1.0,
+                unit_amount=float(item.unit_price) if item.unit_price is not None else 0.0,
+                tax_amount=float(item.tax_amount) if item.tax_amount is not None else None,
+                account_code=account_code,
             )
         )
 
@@ -151,19 +151,23 @@ def build_invoice_model(
             LineItem(
                 description="Services",
                 quantity=1.0,
-                unit_amount=0.0,
+                unit_amount=float(ed.subtotal or 0),
+                account_code=account_code,
             )
         )
 
+    due_date = invoice.due_date or ed.due_date
+    if due_date is None and ed.issue_date is not None:
+        due_date = ed.issue_date + timedelta(days=30)
     sdk_invoice = SdkInvoice(
-        type="ACCREC",
+        type="ACCPAY",
         contact=Contact(name=ed.vendor_name or "Unknown Vendor"),
         date=ed.issue_date if ed.issue_date else None,
-        due_date=ed.due_date if ed.due_date else None,
+        due_date=due_date,
         line_amount_types=LineAmountTypes.EXCLUSIVE,
         line_items=sdk_line_items,
-        reference=ed.invoice_number or "",
-        currency_code=CurrencyCode(ed.currency) if ed.currency else CurrencyCode.USD,
+        invoice_number=ed.invoice_number,
+        currency_code=CurrencyCode(ed.currency) if ed.currency else None,
         status="AUTHORISED",
         sub_total=float(ed.subtotal) if ed.subtotal is not None else None,
         total_tax=float(ed.tax_total) if ed.tax_total is not None else None,
@@ -245,6 +249,7 @@ class XeroClient:
                 "expires_at": expires_at,
                 "expires_in": 1800,
                 "token_type": "Bearer",
+                "scope": "offline_access accounting.invoices accounting.contacts",
             }
         )
 
@@ -296,13 +301,14 @@ class XeroClient:
             created: Invoices = self._accounting.create_invoices(
                 xero_tenant_id=self.tenant_id,
                 invoices=Invoices(invoices=[sdk_invoice]),
+                idempotency_key=str(invoice.id),
             )
-        except AccountingBadRequestException as exc:
+        except ApiException as exc:
             logger.error(
                 "Xero API error for invoice %s: %s — %s",
                 invoice.id,
                 exc.reason,
-                exc.body,
+                getattr(exc, "body", None),
             )
             return None
         except Exception as exc:
@@ -317,7 +323,7 @@ class XeroClient:
                 invoice.id,
                 xero_id,
             )
-            return xero_id
+            return str(xero_id) if xero_id else None
 
         logger.warning(
             "Xero create_invoices response had no invoices: %s",

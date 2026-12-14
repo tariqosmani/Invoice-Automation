@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.invoice import InvoiceSource, InvoiceStatus
+from app.models.organization import Organization
 from app.services.ingestion import IngestionError, create_invoice_record, validate_file
 
 
@@ -29,6 +30,15 @@ class TestValidateFile:
 
 
 class TestCreateInvoiceRecord:
+    async def test_upload_creates_and_reuses_default_organization(
+        self, db_session, sample_pdf_bytes
+    ):
+        first = await create_invoice_record(db_session, "first.pdf", sample_pdf_bytes)
+        second = await create_invoice_record(db_session, "second.pdf", sample_pdf_bytes)
+        assert first.organization_id == second.organization_id
+        assert first.organization_id.int == 0
+        assert await db_session.get(Organization, first.organization_id) is not None
+
     async def test_creates_record(self, db_session: AsyncSession):
         invoice = await create_invoice_record(
             db=db_session,

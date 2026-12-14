@@ -7,15 +7,32 @@ import uuid
 from typing import Optional
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.storage import storage
 from app.models.invoice import Invoice, InvoiceSource, InvoiceStatus
+from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
 
 
 class IngestionError(Exception):
     """Raised when an invoice file cannot be ingested."""
+
+
+async def ensure_default_organization(db: AsyncSession) -> Organization:
+    organization = await db.get(Organization, DEFAULT_ORGANIZATION_ID)
+    if organization is None:
+        try:
+            async with db.begin_nested():
+                organization = Organization(id=DEFAULT_ORGANIZATION_ID, name="Default Organization")
+                db.add(organization)
+                await db.flush()
+        except IntegrityError:
+            organization = await db.get(Organization, DEFAULT_ORGANIZATION_ID)
+            if organization is None:
+                raise
+    return organization
 
 
 def validate_file(filename: str, content: bytes) -> str:
@@ -60,6 +77,8 @@ async def create_invoice_record(
     """Validate, store, and create a database record for an invoice."""
     # Validate
     ext = validate_file(filename, content)
+    if organization_id is None:
+        organization_id = (await ensure_default_organization(db)).id
 
     # Generate storage path
     file_id = uuid.uuid4().hex[:12]

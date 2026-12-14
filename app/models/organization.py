@@ -12,6 +12,8 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
+DEFAULT_ORGANIZATION_ID = uuid.UUID(int=0)
+
 if TYPE_CHECKING:
     from app.models.invoice import Invoice
 
