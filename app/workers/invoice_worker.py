@@ -10,9 +10,12 @@ from datetime import datetime
 
 from celery import Celery
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.core.storage import storage
+from app.models.invoice import Invoice, InvoiceStatus
 
 # Celery app
 celery_app = Celery(
@@ -54,27 +57,18 @@ celery_app.conf.update(
 logger = logging.getLogger(__name__)
 
 
-# ─── Helper: async DB session ────────────────────────────────────
-
-
-async def _get_invoice(invoice_id: str):
-    """Get invoice from DB using async session."""
-    from app.database import async_session_factory
-    from app.models.invoice import Invoice
-
-    async with async_session_factory() as session:
-        result = await session.execute(select(Invoice).where(Invoice.id == uuid.UUID(invoice_id)))
-        return result.scalar_one_or_none(), session
-
-
 async def _run_pipeline(invoice_id: str) -> dict:
     """Execute the full processing pipeline for one invoice."""
-    from app.models.invoice import InvoiceStatus
+    from app.database import async_session_factory
 
-    invoice, session = await _get_invoice(invoice_id)
-    if not invoice:
-        raise ValueError(f"Invoice {invoice_id} not found")
+    async with async_session_factory() as session:
+        invoice = await session.get(Invoice, uuid.UUID(invoice_id))
+        if invoice is None:
+            raise ValueError(f"Invoice {invoice_id} not found")
+        return await _process_invoice(invoice_id, invoice, session)
 
+
+async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSession) -> dict:
     result = {"status": "done", "confidence": 0.0, "errors": []}
 
     try:
@@ -150,6 +144,14 @@ async def _run_pipeline(invoice_id: str) -> dict:
         # ── Step 5: Save to database ──
         try:
             await _save_extraction_results(session, invoice_id, extraction, validation)
+            # Load the new extraction rows after any previous results have been replaced.
+            saved = await session.scalars(
+                select(Invoice)
+                .where(Invoice.id == invoice.id)
+                .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
+                .execution_options(populate_existing=True)
+            )
+            invoice = saved.one()
             await _log_step(session, invoice_id, "save", "success", "Data saved to database")
         except Exception as exc:
             await _log_step(session, invoice_id, "save", "failed", str(exc))
@@ -317,10 +319,6 @@ async def _run_pipeline(invoice_id: str) -> dict:
         result["status"] = "failed"
         result["errors"].append(str(exc))
         logger.exception("Pipeline failed for invoice %s", invoice_id)
-
-    finally:
-        await session.commit()
-        await session.close()
 
     return result
 

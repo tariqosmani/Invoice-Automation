@@ -4,7 +4,6 @@ from datetime import date
 from io import BytesIO
 from unittest.mock import Mock
 
-import pytest
 from PIL import Image
 
 from app.config import settings
@@ -15,11 +14,6 @@ from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.workers import invoice_worker
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Task 1: the worker detaches the invoice before saving its results",
-)
 async def test_pipeline_persists_invoice_results(monkeypatch):
     model = Mock(
         return_value={
@@ -63,3 +57,4 @@ async def test_pipeline_persists_invoice_results(monkeypatch):
             date(2026, 2, 9),
             ApprovalStatus.auto_approved,
         )
+        assert saved.confidence_score == result["confidence"]
