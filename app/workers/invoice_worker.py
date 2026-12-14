@@ -290,6 +290,28 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             f"Completed in {time.time() - step_start:.1f}s",
         )
 
+        if settings.xero_enabled and invoice.status == InvoiceStatus.done:
+            from app.services.xero_sync import push_invoice_to_xero
+
+            try:
+                invoice = await _load_invoice_with_extraction(session, invoice_id)
+                xero_id = await push_invoice_to_xero(session, invoice)
+                if xero_id:
+                    await _log_step(
+                        session, invoice_id, "xero_sync", "success", f"Bill ID {xero_id}"
+                    )
+                else:
+                    await session.commit()
+            except Exception as exc:
+                await session.rollback()
+                logger.warning("Xero bill sync failed for %s: %s", invoice_id, exc)
+                invoice = await _load_invoice_with_extraction(session, invoice_id)
+
+        result["status"] = invoice.status.value
+        result["needs_review"] = invoice.needs_review
+        if invoice.error_message:
+            result["errors"].append(invoice.error_message)
+
         # ── Step 10: Webhook notification ──
         try:
             if settings.run_pipeline_inline:
@@ -306,22 +328,6 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 await _sync_invoice_to_airtable(invoice)
             except Exception as exc:
                 logger.warning("Airtable sync failed (non-fatal): %s", exc)
-
-        if settings.xero_enabled and invoice.status == InvoiceStatus.done:
-            from app.services.xero_sync import push_invoice_to_xero
-
-            try:
-                invoice = await _load_invoice_with_extraction(session, invoice_id)
-                xero_id = await push_invoice_to_xero(session, invoice)
-                if xero_id:
-                    await _log_step(
-                        session, invoice_id, "xero_sync", "success", f"Bill ID {xero_id}"
-                    )
-                else:
-                    await session.commit()
-            except Exception as exc:
-                await session.rollback()
-                logger.warning("Xero bill sync failed for %s: %s", invoice_id, exc)
 
     except Exception as exc:
         await session.rollback()

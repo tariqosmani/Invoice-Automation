@@ -22,6 +22,7 @@ from xero_python.accounting import Invoice as SdkInvoice  # noqa: N812 — for a
 
 from app.config import settings
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
+from app.models.processing_log import ProcessingLog
 from app.models.xero_credential import XeroCredential
 from app.services.xero_client import (
     XeroClient,
@@ -307,5 +308,15 @@ async def push_invoice_to_xero(
     xero_id = await asyncio.to_thread(client.push_invoice, invoice)
     if xero_id:
         invoice.xero_invoice_id = xero_id
+        await db.flush()
+    elif invoice.status == InvoiceStatus.needs_review:
+        db.add(
+            ProcessingLog(
+                invoice_id=invoice.id,
+                step="xero_sync",
+                status="needs_review",
+                message=invoice.error_message,
+            )
+        )
         await db.flush()
     return xero_id

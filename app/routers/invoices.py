@@ -516,10 +516,11 @@ async def review_invoice(
         except Exception as exc:
             await db.rollback()
             logger.warning("Xero bill sync failed after review of %s: %s", invoice_id, exc)
+            await db.refresh(invoice, ["status"])
 
     return ReviewResponse(
         invoice_id=invoice_id,
-        status=InvoiceStatus.done.value,
+        status=invoice.status.value,
         corrections_applied=corrections_applied,
     )
 

@@ -167,7 +167,7 @@ class TestBuildInvoiceModel:
                 description="Widget",
                 quantity=Decimal("2"),
                 unit_price=Decimal("50.00"),
-                tax_amount=Decimal("5.00"),
+                tax_amount=Decimal("10.00"),
             )
         ]
 
@@ -182,7 +182,7 @@ class TestBuildInvoiceModel:
         assert sdk_invoice.line_items[0].description == "Widget"
         assert sdk_invoice.line_items[0].quantity == 2.0
         assert sdk_invoice.line_items[0].unit_amount == 50.0
-        assert sdk_invoice.line_items[0].tax_amount == 5.0
+        assert sdk_invoice.line_items[0].tax_amount == 10.0
         assert sdk_invoice.sub_total == 100.0
         assert sdk_invoice.total_tax == 10.0
         assert sdk_invoice.total == 110.0
@@ -214,6 +214,7 @@ class TestBuildInvoiceModel:
             invoice_id=invoice_id,
             vendor_name="Vendor Inc",
             invoice_number="INV-002",
+            grand_total=Decimal("20.00"),
         )
 
         sdk_invoice = build_invoice_model(invoice)
@@ -304,6 +305,7 @@ class TestXeroClient:
             invoice_id=invoice_id,
             vendor_name="Acme Corp",
             invoice_number="INV-001",
+            grand_total=Decimal("20.00"),
         )
 
         cred = XeroCredential(
@@ -365,3 +367,93 @@ async def test_xero_skips_before_looking_up_credentials(
     credential.assert_not_awaited()
     if not account:
         assert "XERO_BILL_ACCOUNT_CODE" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("quantity", "price", "net", "tax", "discount", "total", "unit", "tax_type"),
+    [
+        ("2", None, "80", None, None, "80", 80, "NONE"),
+        ("1", "120", None, "20", None, "120", 100, None),
+        ("1", "100", None, "18", "10", "108", 90, None),
+        ("1", "100", None, None, None, "100", 100, "NONE"),
+    ],
+)
+def test_bill_line_reconciles(quantity, price, net, tax, discount, total, unit, tax_type):
+    invoice = Invoice(extracted_data=ExtractedData(grand_total=Decimal(total)))
+    invoice.line_items = [
+        LineItem(
+            quantity=Decimal(quantity),
+            unit_price=Decimal(price) if price else None,
+            net_amount=Decimal(net) if net else None,
+            tax_amount=Decimal(tax) if tax else None,
+            discount_amount=Decimal(discount) if discount else None,
+        )
+    ]
+    (line,) = build_invoice_model(invoice).line_items
+    assert line.unit_amount == unit
+    assert line.tax_type == tax_type
+    assert line.quantity * line.unit_amount + line.tax_amount == float(total)
+
+
+@patch("app.services.xero_client.AccountingApi")
+def test_unreconciled_bill_is_held_without_sdk_write(accounting, caplog):
+    invoice = Invoice(
+        id=uuid.uuid4(),
+        status=InvoiceStatus.done,
+        extracted_data=ExtractedData(grand_total=Decimal("99")),
+        line_items=[LineItem(unit_price=Decimal("80"), tax_amount=Decimal("3"))],
+    )
+    credential = XeroCredential(
+        access_token="mock-token",
+        refresh_token="mock-refresh",
+        tenant_id="mock-tenant",
+        token_expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+    )
+    assert XeroClient(credential).push_invoice(invoice) is None
+    accounting.assert_not_called()
+    assert invoice.status == InvoiceStatus.needs_review
+    assert invoice.needs_review
+    assert "99" in invoice.error_message
+    assert "99" in caplog.text
+
+
+async def test_amount_mismatch_persists_review_and_processing_log(db_session, monkeypatch):
+    from sqlalchemy import select
+
+    from app.models.processing_log import ProcessingLog
+
+    monkeypatch.setattr(settings, "xero_enabled", True)
+    monkeypatch.setattr(settings, "xero_client_id", "mock-client")
+    organization = Organization(name="Mock company")
+    db_session.add(organization)
+    await db_session.flush()
+    invoice = Invoice(
+        organization_id=organization.id,
+        status=InvoiceStatus.done,
+        file_path="mock.pdf",
+        original_filename="mock.pdf",
+        file_type="pdf",
+        file_size=1,
+        extracted_data=ExtractedData(grand_total=Decimal("99")),
+        line_items=[LineItem(line_number=1, unit_price=Decimal("80"), tax_amount=Decimal("3"))],
+    )
+    credential = XeroCredential(
+        organization_id=organization.id,
+        access_token="mock-token",
+        refresh_token="mock-refresh",
+        tenant_id="mock-tenant",
+        token_expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+    )
+    db_session.add_all([invoice, credential])
+    await db_session.flush()
+    with patch("app.services.xero_client.AccountingApi") as sdk:
+        assert await xero_sync.push_invoice_to_xero(db_session, invoice) is None
+        sdk.assert_not_called()
+    await db_session.refresh(invoice)
+    assert invoice.status == InvoiceStatus.needs_review
+    assert invoice.xero_invoice_id is None
+    log = await db_session.scalar(
+        select(ProcessingLog).where(ProcessingLog.invoice_id == invoice.id)
+    )
+    assert log.status == "needs_review"
+    assert log.message == invoice.error_message

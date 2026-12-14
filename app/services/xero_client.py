@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 from uuid import UUID
 
@@ -32,7 +33,7 @@ from xero_python.exceptions import ApiException
 from xero_python.identity import IdentityApi
 
 from app.config import settings
-from app.models.invoice import Invoice
+from app.models.invoice import Invoice, InvoiceStatus
 from app.models.xero_credential import XeroCredential
 
 logger = logging.getLogger(__name__)
@@ -131,30 +132,7 @@ def build_invoice_model(
     if not account_code:
         raise ValueError("XERO_BILL_ACCOUNT_CODE is empty")
 
-    line_items = invoice.line_items or []
-
-    sdk_line_items: list[LineItem] = []
-    for item in line_items:
-        sdk_line_items.append(
-            LineItem(
-                description=item.description or "",
-                quantity=float(item.quantity) if item.quantity is not None else 1.0,
-                unit_amount=float(item.unit_price) if item.unit_price is not None else 0.0,
-                tax_amount=float(item.tax_amount) if item.tax_amount is not None else None,
-                account_code=account_code,
-            )
-        )
-
-    # Xero requires at least one line item
-    if not sdk_line_items:
-        sdk_line_items.append(
-            LineItem(
-                description="Services",
-                quantity=1.0,
-                unit_amount=float(ed.subtotal or 0),
-                account_code=account_code,
-            )
-        )
+    sdk_line_items, subtotal, tax_total = _reconcile_bill(invoice, account_code)
 
     due_date = invoice.due_date or ed.due_date
     if due_date is None and ed.issue_date is not None:
@@ -169,12 +147,123 @@ def build_invoice_model(
         invoice_number=ed.invoice_number,
         currency_code=CurrencyCode(ed.currency) if ed.currency else None,
         status="AUTHORISED",
-        sub_total=float(ed.subtotal) if ed.subtotal is not None else None,
-        total_tax=float(ed.tax_total) if ed.tax_total is not None else None,
-        total=float(ed.grand_total) if ed.grand_total is not None else None,
+        sub_total=float(subtotal),
+        total_tax=float(tax_total),
+        total=float(subtotal + tax_total),
     )
 
     return sdk_invoice
+
+
+class BillReconciliationError(ValueError):
+    """The source amounts cannot safely be represented as a Xero bill."""
+
+
+def _money(amount: Decimal) -> Decimal:
+    return Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _bill_line(description, amount, tax, quantity, account_code):
+    unit = (amount / quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    if _money(unit * quantity) != amount:
+        # Preserve the extended amount when four unit-price decimals cannot express it.
+        quantity, unit = Decimal(1), amount
+    return LineItem(
+        description=description,
+        quantity=float(quantity),
+        unit_amount=float(unit),
+        tax_amount=float(tax),
+        tax_type="NONE" if not tax else None,
+        account_code=account_code,
+    )
+
+
+def _reconcile_bill(invoice: Invoice, account_code: str):
+    ed = invoice.extracted_data
+    if ed.grand_total is None:
+        raise BillReconciliationError("Invoice has no grand total to verify")
+    total = _money(ed.grand_total)
+    items = invoice.line_items or []
+    tax_total = _money(ed.tax_total) if ed.tax_total is not None else None
+    if not items:
+        tax = tax_total or Decimal(0)
+        amount = _money(ed.subtotal) if ed.subtotal is not None else total - tax
+        discount = _money(ed.discount_total or 0)
+        if amount + tax - discount == total:
+            amount -= discount
+        if amount + tax != total:
+            raise BillReconciliationError(
+                f"Bill subtotal plus tax does not match grand total {total}"
+            )
+        return [_bill_line("Services", amount, tax, Decimal(1), account_code)], amount, tax
+
+    taxes = []
+    for item in items:
+        tax = item.tax_amount
+        if tax is None and item.net_amount is not None and item.gross_amount is not None:
+            tax = _money(item.gross_amount) - _money(item.net_amount)
+        if tax is None and item.net_amount is not None and item.tax_rate is not None:
+            tax = Decimal(str(item.net_amount)) * Decimal(str(item.tax_rate)) / 100
+        if tax is None and item.tax_rate == 0:
+            tax = Decimal(0)
+        taxes.append(_money(tax) if tax is not None else None)
+    known_tax = sum(tax or Decimal(0) for tax in taxes)
+    if tax_total is not None and known_tax != tax_total:
+        if taxes.count(None) != 1:
+            raise BillReconciliationError(
+                f"Cannot reconcile line tax {known_tax} with invoice tax {tax_total} "
+                f"for total {total}"
+            )
+        taxes[taxes.index(None)] = tax_total - known_tax
+
+    if any(tax is None and item.tax_rate for item, tax in zip(items, taxes, strict=True)):
+        raise BillReconciliationError(f"Cannot determine line tax amounts for grand total {total}")
+
+    tax_total = sum(tax or Decimal(0) for tax in taxes)
+    remaining_discount = _money(ed.discount_total or 0) - sum(
+        _money(item.discount_amount or 0) for item in items
+    )
+    subtotals = []
+    for prices_include_tax in (False, True):
+        lines = []
+        subtotal = Decimal(0)
+        for item, tax in zip(items, taxes, strict=True):
+            tax = tax or Decimal(0)
+            quantity = Decimal(str(item.quantity if item.quantity is not None else 1))
+            if not quantity or item.unit_price is None:
+                quantity = Decimal(1)
+            if item.net_amount is not None:
+                amount = _money(item.net_amount)
+            elif item.gross_amount is not None:
+                amount = _money(item.gross_amount) - tax
+            elif item.unit_price is not None:
+                original_quantity = Decimal(str(item.quantity if item.quantity is not None else 1))
+                amount = _money(Decimal(str(item.unit_price)) * original_quantity)
+                amount -= _money(item.discount_amount or 0)
+                if prices_include_tax:
+                    amount -= tax
+            else:
+                raise BillReconciliationError(
+                    f"Line has no amount to reconcile with grand total {total}"
+                )
+            subtotal += amount
+            lines.append(_bill_line(item.description or "", amount, tax, quantity, account_code))
+
+        subtotals.append(subtotal)
+        if subtotal + tax_total == total:
+            return lines, subtotal, tax_total
+        if remaining_discount > 0 and subtotal + tax_total - remaining_discount == total:
+            lines.append(
+                _bill_line(
+                    "Invoice discount", -remaining_discount, Decimal(0), Decimal(1), account_code
+                )
+            )
+            return lines, subtotal - remaining_discount, tax_total
+
+    raise BillReconciliationError(
+        f"Bill line totals {subtotals[0]} / {subtotals[1]} plus tax {tax_total} "
+        f"cannot match invoice grand total {total}"
+    )
 
 
 # ─── Synchronous SDK Wrapper ──────────────────────────────────────────
@@ -292,6 +381,12 @@ class XeroClient:
         # Build SDK invoice model
         try:
             sdk_invoice = build_invoice_model(invoice)
+        except BillReconciliationError as exc:
+            invoice.status = InvoiceStatus.needs_review
+            invoice.needs_review = True
+            invoice.error_message = str(exc)
+            logger.warning("Xero bill %s held for review: %s", invoice.id, exc)
+            return None
         except ValueError as exc:
             logger.error("Cannot push to Xero: %s", exc)
             return None
@@ -302,6 +397,7 @@ class XeroClient:
                 xero_tenant_id=self.tenant_id,
                 invoices=Invoices(invoices=[sdk_invoice]),
                 idempotency_key=str(invoice.id),
+                unitdp=4,
             )
         except ApiException as exc:
             logger.error(
