@@ -40,6 +40,7 @@ python scripts/run_email_processor.py
 python scripts/xero_auth_cli.py
 ```
 
+- The review screen is at `http://127.0.0.1:8000/review` and asks for an API key.
 - `xero_auth_cli.py` needs the API running and the `XERO_API_KEY` environment variable.
 - Celery (needs Redis): `celery -A app.workers.invoice_worker.celery_app worker --loglevel=info`
 - CI (GitHub Actions) runs ruff, the tests and a Docker build.

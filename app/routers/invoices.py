@@ -5,22 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from base64 import b64encode
 from datetime import datetime
 from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import Integer, func, select
+from sqlalchemy import Integer, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.core.auth import get_api_key
 from app.database import get_session
+from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
 from app.models.extraction_confidence import ExtractionConfidence
-from app.models.invoice import Invoice, InvoiceSource, InvoiceStatus
+from app.models.invoice import ApprovalStatus, Invoice, InvoiceSource, InvoiceStatus
 from app.models.processing_log import ProcessingLog
 from app.schemas import (
     DashboardStats,
@@ -32,7 +34,9 @@ from app.schemas import (
     ReviewResponse,
     UploadResponse,
 )
+from app.services.approval import send_approval_webhook
 from app.services.ingestion import create_invoice_record
+from app.services.preprocessor import convert_to_images
 from app.workers.invoice_worker import dispatch_invoice
 
 logger = logging.getLogger(__name__)
@@ -407,6 +411,10 @@ async def get_invoice(
         updated_at=invoice.updated_at,
         extracted_data=ed,
         line_items=items,
+        approval_status=invoice.approval_status.value,
+        confidence={
+            c.field_name: 1.0 if c.reviewed else c.confidence for c in invoice.confidence_scores
+        },
     )
 
 
@@ -434,6 +442,67 @@ async def download_invoice_file(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.get("/{invoice_id}/pages")
+async def invoice_pages(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)) -> dict:
+    """The source document as images, so any file type can be shown in a browser."""
+    from app.core.storage import storage
+
+    invoice = await db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        content = await asyncio.to_thread(storage.read, invoice.file_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Invoice file not found") from exc
+    images = await asyncio.to_thread(convert_to_images, content, invoice.file_type)
+    return {
+        "pages": [
+            f"data:image/{'jpeg' if image[:2] == bytes((255, 216)) else 'png'};base64,"
+            + b64encode(image).decode()
+            for image in images
+        ]
+    }
+
+
+@router.post("/{invoice_id}/approve")
+async def approve(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)) -> dict:
+    return await _decide(db, invoice_id, ApprovalStatus.approved)
+
+
+@router.post("/{invoice_id}/reject")
+async def reject(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)) -> dict:
+    return await _decide(db, invoice_id, ApprovalStatus.rejected)
+
+
+async def _decide(db: AsyncSession, invoice_id: uuid.UUID, decision: ApprovalStatus) -> dict:
+    invoice = await db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if invoice.approval_status in (ApprovalStatus.approved, ApprovalStatus.rejected):
+        raise HTTPException(status_code=409, detail="This invoice already has a decision")
+    if decision == ApprovalStatus.approved and invoice.status != InvoiceStatus.done:
+        raise HTTPException(status_code=409, detail="Review the invoice before approving it")
+
+    invoice.approval_status = decision
+    # Links already sent by email must not change the decision afterwards.
+    await db.execute(
+        update(ApprovalToken)
+        .where(ApprovalToken.invoice_id == invoice_id, ApprovalToken.used_at.is_(None))
+        .values(used_at=datetime.utcnow(), action=decision.value)
+    )
+    db.add(
+        ProcessingLog(
+            invoice_id=invoice_id,
+            step="approval",
+            status=decision.value,
+            message=f"Invoice {decision.value} on the review screen",
+        )
+    )
+    await db.commit()
+    await send_approval_webhook(str(invoice_id), decision.value)
+    return {"invoice_id": str(invoice_id), "approval_status": decision.value}
 
 
 @router.patch("/{invoice_id}/review", response_model=ReviewResponse)

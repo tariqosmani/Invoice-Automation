@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.core.redis import close_redis
@@ -77,6 +79,25 @@ app.include_router(integrations.router)
 app.include_router(approvals.approvals_router)
 app.include_router(approvals.purchase_orders_router)
 app.include_router(approvals.vendors_router)
+
+
+# ─── Review screen ───────────────────────────────────────────────
+
+STATIC = Path(__file__).parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/review", include_in_schema=False)
+async def review_screen() -> FileResponse:
+    """The page itself holds no data; everything it loads needs the API key."""
+    policy = "default-src 'self'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
+    return FileResponse(
+        STATIC / "review.html",
+        headers={
+            "Content-Security-Policy": f"{policy}; script-src 'self'",
+            "Cache-Control": "no-cache",
+        },
+    )
 
 
 # ─── Health Check ────────────────────────────────────────────────

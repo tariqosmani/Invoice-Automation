@@ -146,7 +146,8 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 "success",
                 f"Confidence: {validation['overall_confidence']:.2f}, "
                 f"Errors: {len(validation['validation_errors'])}, "
-                f"Warnings: {len(validation['validation_warnings'])}",
+                f"Warnings: {len(validation['validation_warnings'])}. "
+                + "; ".join(validation["validation_errors"] + validation["validation_warnings"]),
             )
         except Exception as exc:
             await session.rollback()

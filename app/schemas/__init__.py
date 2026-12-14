@@ -99,6 +99,9 @@ class InvoiceResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    approval_status: str
+    confidence: dict[str, float] = {}
+
     extracted_data: Optional[ExtractedDataResponse] = None
     line_items: list[LineItemResponse] = []
 
