@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import Integer, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -404,6 +407,32 @@ async def get_invoice(
         updated_at=invoice.updated_at,
         extracted_data=ed,
         line_items=items,
+    )
+
+
+@router.get("/{invoice_id}/file", response_class=Response)
+async def download_invoice_file(
+    invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)
+) -> Response:
+    """Download the source document with API-key authentication."""
+    from app.core.storage import storage
+
+    invoice = await db.get(Invoice, invoice_id)
+    if invoice is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        content = await asyncio.to_thread(storage.read, invoice.file_path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Invoice file not found") from exc
+    filename = quote(invoice.original_filename, safe="")
+    return Response(
+        content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 

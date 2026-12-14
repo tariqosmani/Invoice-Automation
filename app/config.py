@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     app_name: str = "InvoiceProcessor"
     debug: bool = False
     secret_key: str = ""
+    cors_origins: str = ""
 
     # Run the pipeline synchronously in-process (no Redis/Celery worker needed)
     run_pipeline_inline: bool = False
@@ -129,6 +130,10 @@ class Settings(BaseSettings):
 
     # Logging
     log_level: str = "INFO"
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def allowed_extensions_list(self) -> list[str]:

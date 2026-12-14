@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import smtplib
 import uuid
 from datetime import datetime, timedelta
 from email.mime.text import MIMEText
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -157,10 +156,15 @@ async def redeem_approval_token(
     if token.expires_at < datetime.utcnow().replace(tzinfo=token.expires_at.tzinfo):
         return {"success": False, "error": "Approval token has expired"}
 
-    # Mark token as used
-    token.used_at = datetime.utcnow()
-    token.action = action
-    await db.flush()
+    # A conditional write prevents simultaneous submissions from both redeeming the token.
+    consumed = await db.scalar(
+        update(ApprovalToken)
+        .where(ApprovalToken.id == token.id, ApprovalToken.used_at.is_(None))
+        .values(used_at=datetime.utcnow(), action=action)
+        .returning(ApprovalToken.id)
+    )
+    if consumed is None:
+        return {"success": False, "error": "Approval token has already been used"}
 
     # Update invoice approval_status
     inv_result = await db.execute(select(Invoice).where(Invoice.id == token.invoice_id))
@@ -181,9 +185,6 @@ async def redeem_approval_token(
         db.add(log)
         await db.flush()
 
-        # Fire webhook for approval event
-        _fire_approval_webhook(str(invoice.id), action, invoice)
-
     return {
         "success": True,
         "action": action,
@@ -191,22 +192,25 @@ async def redeem_approval_token(
     }
 
 
-def _fire_approval_webhook(invoice_id: str, action: str, invoice) -> None:
-    """Fire webhook for approval events (fire-and-forget)."""
+async def send_approval_webhook(invoice_id: str, action: str) -> None:
+    """Notify the configured webhook after an approval decision is committed."""
     try:
-        import httpx
-
         from app.database import async_session_factory
+        from app.models.invoice import Invoice
         from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
+        from app.services.webhook_delivery import send_webhook
 
-        async def _get_webhook_url():
-            async with async_session_factory() as s:
-                org = await s.get(Organization, invoice.organization_id or DEFAULT_ORGANIZATION_ID)
-                return org.webhook_url if org else None
-
-        webhook_url = asyncio.run(_get_webhook_url())
-        if not webhook_url:
-            return
+        async with async_session_factory() as session:
+            invoice = await session.get(Invoice, uuid.UUID(invoice_id))
+            if not invoice:
+                return
+            org = await session.get(
+                Organization, invoice.organization_id or DEFAULT_ORGANIZATION_ID
+            )
+            if not org or not org.webhook_url:
+                return
+            webhook_url = org.webhook_url
+            secret = (org.settings or {}).get("webhook_secret")
 
         payload = {
             "event": f"invoice.{action}",
@@ -215,6 +219,6 @@ def _fire_approval_webhook(invoice_id: str, action: str, invoice) -> None:
             "timestamp": datetime.utcnow().isoformat(),
         }
 
-        httpx.post(webhook_url, json=payload, timeout=10.0)
+        await send_webhook(webhook_url, payload, secret)
     except Exception as exc:
         logger.warning("Approval webhook delivery failed: %s", exc)

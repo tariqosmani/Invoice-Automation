@@ -157,6 +157,7 @@ curl https://your-app-name.railway.app/health
 | `GET` | `/api/v1/invoices` | List invoices (filter, sort, paginate) |
 | `GET` | `/api/v1/invoices/stats` | Dashboard stats + spend analytics (monthly trends, top vendors, currency breakdown) |
 | `GET` | `/api/v1/invoices/{id}` | Get invoice detail + extracted data |
+| `GET` | `/api/v1/invoices/{id}/file` | Download the original file with an API key |
 | `PATCH` | `/api/v1/invoices/{id}/review` | Human review — correct extracted fields |
 | `POST` | `/api/v1/invoices/{id}/reprocess` | Re-run full processing pipeline |
 | `DELETE` | `/api/v1/invoices/{id}` | Delete invoice + stored file |
@@ -190,8 +191,10 @@ curl https://your-app-name.railway.app/health
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/approvals/{token}/approve` | Approve invoice via email link (no auth required) |
-| `GET` | `/api/v1/approvals/{token}/reject` | Reject invoice via email link (no auth required) |
+| `GET` | `/api/v1/approvals/{token}/approve` | Show the approval confirmation page |
+| `GET` | `/api/v1/approvals/{token}/reject` | Show the rejection confirmation page |
+| `POST` | `/api/v1/approvals/{token}/approve` | Confirm approval with the email token |
+| `POST` | `/api/v1/approvals/{token}/reject` | Confirm rejection with the email token |
 
 ### Webhooks
 
@@ -200,6 +203,8 @@ curl https://your-app-name.railway.app/health
 | `GET` | `/api/v1/settings/webhook` | Get webhook configuration |
 | `POST` | `/api/v1/settings/webhook` | Configure webhook URL and events |
 | `GET` | `/api/v1/settings/webhook/deliveries` | Webhook delivery history |
+
+Set `secret` when configuring a webhook to receive an `X-Webhook-Signature` header containing `sha256=` followed by the hex HMAC-SHA256 of the raw request body.
 
 ### Integrations
 

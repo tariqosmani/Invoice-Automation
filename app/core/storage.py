@@ -44,12 +44,14 @@ class LocalStorage(BaseStorage):
         self.base_path.mkdir(parents=True, exist_ok=True)
 
     def _resolve(self, file_path: str) -> Path:
-        full = self.base_path / file_path
-        full.parent.mkdir(parents=True, exist_ok=True)
+        full = (self.base_path / file_path).resolve()
+        if not full.is_relative_to(self.base_path):
+            raise FileNotFoundError("Path is outside invoice storage")
         return full
 
     def save(self, file_path: str, content: bytes | BinaryIO) -> str:
         dest = self._resolve(file_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(content, bytes):
             dest.write_bytes(content)
         else:
@@ -96,7 +98,14 @@ class S3Storage(BaseStorage):
         return file_path
 
     def read(self, file_path: str) -> bytes:
-        resp = self.client.get_object(Bucket=self.bucket, Key=file_path)
+        from botocore.exceptions import ClientError
+
+        try:
+            resp = self.client.get_object(Bucket=self.bucket, Key=file_path)
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404", "NotFound"}:
+                raise FileNotFoundError("Invoice file was not found") from exc
+            raise
         return resp["Body"].read()
 
     def delete(self, file_path: str) -> None:

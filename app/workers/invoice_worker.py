@@ -592,10 +592,9 @@ WEBHOOK_MAX_RETRIES = 5
 async def _deliver_webhook_attempt(
     invoice_id: str, attempt: int, is_last_attempt: bool
 ) -> dict | None:
-    import httpx
-
     from app.database import async_session_factory
     from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
+    from app.services.webhook_delivery import send_webhook
 
     webhook_url = None
     organization_id = None
@@ -608,6 +607,7 @@ async def _deliver_webhook_attempt(
             if not org or not org.webhook_url:
                 return None
             webhook_url = org.webhook_url
+            secret = (org.settings or {}).get("webhook_secret")
             ed = invoice.extracted_data
             event = "invoice.needs_review" if invoice.needs_review else "invoice.processed"
             payload = {
@@ -625,9 +625,7 @@ async def _deliver_webhook_attempt(
                 "timestamp": datetime.utcnow().isoformat(),
             }
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(webhook_url, json=payload)
-            resp.raise_for_status()
+        resp = await send_webhook(webhook_url, payload, secret)
 
         await _record_webhook_delivery(
             invoice_id=invoice_id,

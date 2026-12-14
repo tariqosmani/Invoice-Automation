@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -97,37 +98,57 @@ vendors_router = APIRouter(
 # ==============================
 
 
-@approvals_router.get("/{token}/approve")
+def _confirmation_page(action: str) -> HTMLResponse:
+    return HTMLResponse(
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        f"<title>{action} invoice</title><main><h1>{action} invoice</h1>"
+        f'<form method="post"><button type="submit">{action} invoice</button></form></main></html>',
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+    )
+
+
+@approvals_router.get("/{token}/approve", response_class=HTMLResponse)
+async def confirm_approval(token: str) -> HTMLResponse:
+    return _confirmation_page("Approve")
+
+
+@approvals_router.get("/{token}/reject", response_class=HTMLResponse)
+async def confirm_rejection(token: str) -> HTMLResponse:
+    return _confirmation_page("Reject")
+
+
+async def _complete_approval(db: AsyncSession, token: str, action: str) -> str:
+    from app.services.approval import redeem_approval_token, send_approval_webhook
+
+    result = await redeem_approval_token(db, token, action)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["error"])
+    await db.commit()
+    await send_approval_webhook(result["invoice_id"], action)
+    return result["invoice_id"]
+
+
+@approvals_router.post("/{token}/approve")
 async def approve_invoice(
     token: str,
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     """Approve an invoice via approval token."""
-    from app.services.approval import redeem_approval_token
-
-    result = await redeem_approval_token(db, token, "approved")
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result["error"])
     return {
         "message": "Invoice approved successfully",
-        "invoice_id": result["invoice_id"],
+        "invoice_id": await _complete_approval(db, token, "approved"),
     }
 
 
-@approvals_router.get("/{token}/reject")
+@approvals_router.post("/{token}/reject")
 async def reject_invoice(
     token: str,
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     """Reject an invoice via approval token."""
-    from app.services.approval import redeem_approval_token
-
-    result = await redeem_approval_token(db, token, "rejected")
-    if not result["success"]:
-        raise HTTPException(status_code=400, detail=result["error"])
     return {
         "message": "Invoice rejected",
-        "invoice_id": result["invoice_id"],
+        "invoice_id": await _complete_approval(db, token, "rejected"),
     }
 
 

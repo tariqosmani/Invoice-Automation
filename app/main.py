@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.core.redis import close_redis
@@ -56,7 +54,7 @@ app = FastAPI(
 # CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -104,12 +102,3 @@ async def root() -> dict:
         "docs": "/docs",
         "health": "/health",
     }
-
-
-static_dir = Path(__file__).parent.parent / "storage"
-static_dir.mkdir(exist_ok=True)
-
-try:
-    app.mount("/storage", StaticFiles(directory=str(static_dir)), name="storage")
-except Exception:
-    pass

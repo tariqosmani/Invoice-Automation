@@ -79,5 +79,4 @@ Remove each line when it is fixed. Tests pass despite these, because none runs t
 
 1. `workers/invoice_worker.py`: `_get_invoice` returns an invoice from a closed session, so final status is never saved (invoices stay `pending`).
 3. Same file: payment terms and approval steps fail on a lazy load.
-8. `/storage` is served without login.
 9. Duplicate detection is never called.

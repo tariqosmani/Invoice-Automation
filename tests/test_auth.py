@@ -9,8 +9,11 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
+from app.core.storage import storage
 from app.main import app
 from app.models.api_key import ApiKey
+from app.models.invoice import Invoice
 
 
 @pytest_asyncio.fixture
@@ -35,6 +38,40 @@ async def auth_client(db_session):
 
 
 class TestAPIAuth:
+    async def test_cors_does_not_allow_unconfigured_origin(self, auth_client):
+        response = await auth_client.options(
+            "/api/v1/invoices",
+            headers={
+                "Origin": "https://unconfigured.invalid",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        assert response.status_code == 400
+        assert "access-control-allow-origin" not in response.headers
+
+    async def test_invoice_file_requires_api_key(self, auth_client, db_session, monkeypatch):
+        monkeypatch.setattr(settings, "run_pipeline_inline", True)
+        key = "file-download-test-key"
+        content = b"private invoice contents"
+        storage.save("downloads/private.pdf", content)
+        invoice = Invoice(
+            file_path="downloads/private.pdf",
+            file_type="pdf",
+            original_filename="private.pdf",
+            file_size=len(content),
+        )
+        db_session.add_all(
+            [invoice, ApiKey(key_hash=hashlib.sha256(key.encode()).hexdigest(), client_name="Test")]
+        )
+        await db_session.flush()
+        url = f"/api/v1/invoices/{invoice.id}/file"
+        assert (await auth_client.get(url)).status_code == 401
+        assert (await auth_client.get("/storage/.gitkeep")).status_code == 404
+        authorized = await auth_client.get(url, headers={"X-API-Key": key})
+        assert authorized.status_code == 200
+        assert authorized.content == content
+        assert authorized.headers["content-disposition"].startswith("attachment;")
+
     async def test_missing_header(self, auth_client: AsyncClient):
         resp = await auth_client.get("/api/v1/invoices")
         assert resp.status_code == 401

@@ -37,7 +37,10 @@ async def configure_webhook(
         db.add(org)
 
     org.webhook_url = config.url
-    org.settings = {**(org.settings or {}), "webhook_events": config.events}
+    webhook_settings = {**(org.settings or {}), "webhook_events": config.events}
+    if "secret" in config.model_fields_set:
+        webhook_settings["webhook_secret"] = config.secret
+    org.settings = webhook_settings
 
     return {
         "message": "Webhook configured",

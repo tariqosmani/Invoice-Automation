@@ -48,7 +48,9 @@ class KeyResponse(BaseModel):
 
 def verify_admin(admin_key: str = Header(..., alias="X-Admin-Key")) -> None:
     """Verify the admin API key from header."""
-    if not admin_key or admin_key != settings.admin_api_key:
+    if not admin_key or not secrets.compare_digest(
+        admin_key.encode(), settings.admin_api_key.encode()
+    ):
         raise HTTPException(status_code=403, detail="Invalid admin key")
 
 

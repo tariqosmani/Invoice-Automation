@@ -8,6 +8,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import text
 from xero_python.accounting import CurrencyCode
 from xero_python.exceptions import ApiException
 
@@ -15,10 +16,38 @@ from app.config import settings
 from app.models.extracted_data import ExtractedData
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.line_item import LineItem
+from app.models.organization import Organization
 from app.models.xero_credential import XeroCredential
 from app.services import xero_sync
 from app.services.xero_client import XeroClient, build_invoice_model
 from app.services.xero_sync import _build_xero_invoice
+
+
+async def test_xero_tokens_are_encrypted_on_write_and_legacy_rows_are_readable(db_session):
+    org = Organization(name="Encryption test")
+    db_session.add(org)
+    await db_session.flush()
+    credential = XeroCredential(
+        organization_id=org.id,
+        access_token="mock-access-token",
+        refresh_token="mock-refresh-token",
+        token_expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+    )
+    db_session.add(credential)
+    await db_session.flush()
+    raw = (
+        await db_session.execute(text("SELECT access_token, refresh_token FROM xero_credentials"))
+    ).one()
+    assert all(value.startswith("fernet:v1:") for value in raw)
+    assert "mock-access-token" not in raw.access_token
+    assert "mock-refresh-token" not in raw.refresh_token
+    await db_session.refresh(credential)
+    assert credential.access_token == "mock-access-token"
+    assert credential.refresh_token == "mock-refresh-token"
+
+    await db_session.execute(text("UPDATE xero_credentials SET access_token = 'legacy-token'"))
+    await db_session.refresh(credential)
+    assert credential.access_token == "legacy-token"
 
 
 @pytest.fixture(autouse=True)

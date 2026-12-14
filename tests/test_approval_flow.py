@@ -221,10 +221,16 @@ class TestApprovalAPIEndpoints:
         db_session: AsyncSession,
         client: AsyncClient,
     ):
-        """GET /api/v1/approvals/{token}/approve should approve the invoice."""
+        """Opening a link shows confirmation and submitting the form approves it."""
         inv_id, token_str = await self._create_invoice_with_token(db_session, client)
 
         resp = await client.get(f"/api/v1/approvals/{token_str}/approve")
+        assert resp.status_code == 200
+        assert '<form method="post">' in resp.text
+        invoice = await db_session.get(Invoice, uuid.UUID(inv_id))
+        assert invoice.approval_status == ApprovalStatus.pending_approval
+
+        resp = await client.post(f"/api/v1/approvals/{token_str}/approve")
         assert resp.status_code == 200
         data = resp.json()
         assert data["message"] == "Invoice approved successfully"
@@ -235,10 +241,10 @@ class TestApprovalAPIEndpoints:
         db_session: AsyncSession,
         client: AsyncClient,
     ):
-        """GET /api/v1/approvals/{token}/reject should reject the invoice."""
+        """Submitting a rejection form rejects the invoice."""
         inv_id, token_str = await self._create_invoice_with_token(db_session, client)
 
-        resp = await client.get(f"/api/v1/approvals/{token_str}/reject")
+        resp = await client.post(f"/api/v1/approvals/{token_str}/reject")
         assert resp.status_code == 200
         data = resp.json()
         assert data["message"] == "Invoice rejected"
@@ -246,7 +252,7 @@ class TestApprovalAPIEndpoints:
 
     async def test_invalid_token_endpoint(self, client: AsyncClient):
         """An invalid token should return 400."""
-        resp = await client.get("/api/v1/approvals/00000000000000000000000000000000/approve")
+        resp = await client.post("/api/v1/approvals/00000000000000000000000000000000/approve")
         assert resp.status_code == 400
         assert (
             "error" in resp.json()["detail"].lower() or "invalid" in resp.json()["detail"].lower()
@@ -260,10 +266,10 @@ class TestApprovalAPIEndpoints:
         """Using the same token twice should fail on second attempt."""
         _, token_str = await self._create_invoice_with_token(db_session, client)
 
-        resp1 = await client.get(f"/api/v1/approvals/{token_str}/approve")
+        resp1 = await client.post(f"/api/v1/approvals/{token_str}/approve")
         assert resp1.status_code == 200
 
-        resp2 = await client.get(f"/api/v1/approvals/{token_str}/approve")
+        resp2 = await client.post(f"/api/v1/approvals/{token_str}/approve")
         assert resp2.status_code == 400
 
 
