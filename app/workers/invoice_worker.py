@@ -100,6 +100,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 f"Converted to {len(images)} image(s)",
             )
         except Exception as exc:
+            await session.rollback()
             await _log_step(session, invoice_id, "preprocessing", "failed", str(exc))
             raise
 
@@ -116,6 +117,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 f"Extracted {len(extraction.get('line_items', []))} line items",
             )
         except Exception as exc:
+            await session.rollback()
             await _log_step(session, invoice_id, "extraction", "failed", str(exc))
             raise
 
@@ -138,6 +140,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 f"Warnings: {len(validation['validation_warnings'])}",
             )
         except Exception as exc:
+            await session.rollback()
             await _log_step(session, invoice_id, "validation", "failed", str(exc))
             raise
 
@@ -145,15 +148,10 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         try:
             await _save_extraction_results(session, invoice_id, extraction, validation)
             # Load the new extraction rows after any previous results have been replaced.
-            saved = await session.scalars(
-                select(Invoice)
-                .where(Invoice.id == invoice.id)
-                .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
-                .execution_options(populate_existing=True)
-            )
-            invoice = saved.one()
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
             await _log_step(session, invoice_id, "save", "success", "Data saved to database")
         except Exception as exc:
+            await session.rollback()
             await _log_step(session, invoice_id, "save", "failed", str(exc))
             raise
 
@@ -164,8 +162,10 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             vendor_result = await match_vendor(invoice_id, session)
             result["vendor_match"] = vendor_result
         except Exception as exc:
+            await session.rollback()
             logger.warning("Vendor matching failed (non-fatal): %s", exc)
             await _log_step(session, invoice_id, "vendor_matching", "failed", str(exc))
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Step 7: PO / 3-Way Matching ──
         try:
@@ -174,8 +174,10 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             po_result = await match_purchase_order(invoice_id, session)
             result["po_match"] = po_result
         except Exception as exc:
+            await session.rollback()
             logger.warning("PO matching failed (non-fatal): %s", exc)
             await _log_step(session, invoice_id, "po_matching", "failed", str(exc))
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Step 8: Payment Terms Parsing ──
         try:
@@ -197,8 +199,10 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                     f"Parsed: due_date={parsed.get('due_date')}",
                 )
         except Exception as exc:
+            await session.rollback()
             logger.warning("Payment terms parsing failed (non-fatal): %s", exc)
             await _log_step(session, invoice_id, "payment_terms", "failed", str(exc))
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Step 9: Approval Workflow ──
         try:
@@ -234,8 +238,10 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 invoice.approval_status = ApprovalStatus.auto_approved
                 result["approval"] = {"status": "auto_approved"}
         except Exception as exc:
+            await session.rollback()
             logger.warning("Approval workflow failed (non-fatal): %s", exc)
             await _log_step(session, invoice_id, "approval", "failed", str(exc))
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Step 10: Webhook notification (async Celery task with retry) ──
         try:
@@ -280,6 +286,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                         "Xero push skipped (disabled, no credentials, or already synced)",
                     )
             except Exception as exc:
+                await session.rollback()
                 logger.warning("Xero sync failed (non-fatal): %s", exc)
                 await _log_step(
                     session,
@@ -288,6 +295,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                     "failed",
                     str(exc),
                 )
+                invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Done ──
         # Don't override status if PO matching already set it to needs_review
@@ -311,6 +319,8 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         )
 
     except Exception as exc:
+        await session.rollback()
+        await session.refresh(invoice)
         invoice.status = InvoiceStatus.failed
         invoice.error_message = str(exc)
         invoice.needs_review = True
@@ -321,6 +331,16 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         logger.exception("Pipeline failed for invoice %s", invoice_id)
 
     return result
+
+
+async def _load_invoice_with_extraction(session: AsyncSession, invoice_id: str) -> Invoice:
+    result = await session.scalars(
+        select(Invoice)
+        .where(Invoice.id == uuid.UUID(invoice_id))
+        .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
+        .execution_options(populate_existing=True)
+    )
+    return result.one()
 
 
 async def _log_step(session, invoice_id: str, step: str, status: str, message: str):
