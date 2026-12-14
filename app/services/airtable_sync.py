@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import time
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -15,6 +18,9 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 AIRTABLE_API_URL = "https://api.airtable.com/v0"
+BATCH_SIZE = 10
+RATE_LIMIT_PAUSE = 30
+MAX_RATE_LIMIT_RETRIES = 2
 
 
 def _fmt(val: Any) -> Any:
@@ -118,125 +124,81 @@ def _headers() -> dict[str, str]:
 def _table_url(table_name: str) -> str:
     """Build Airtable table endpoint URL."""
     base_id = settings.airtable_base_id
-    return f"{AIRTABLE_API_URL}/{base_id}/{table_name}"
+    return f"{AIRTABLE_API_URL}/{base_id}/{quote(table_name, safe='')}"
+
+
+def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+    """Retry rate-limited calls without retrying other HTTP errors."""
+    for attempt in range(MAX_RATE_LIMIT_RETRIES + 1):
+        response = httpx.request(method, url, headers=_headers(), timeout=15.0, **kwargs)
+        if response.status_code != 429 or attempt == MAX_RATE_LIMIT_RETRIES:
+            break
+        retry_after = response.headers.get("Retry-After", "").strip()
+        delay = (
+            max(RATE_LIMIT_PAUSE, int(retry_after))
+            if retry_after.isascii() and retry_after.isdecimal()
+            else RATE_LIMIT_PAUSE
+        )
+        time.sleep(delay)
+    response.raise_for_status()
+    return response
 
 
 def _upsert_invoice_record(invoice_record: dict) -> Optional[dict]:
-    """Upsert an invoice record by matching on Invoice ID field.
-
-    Airtable doesn't have native upsert, so we query first, then create or update.
-    """
-    headers = _headers()
+    """Use Airtable's upsert to match on the stable invoice ID in one request."""
     invoice_id = invoice_record["fields"]["Invoice ID"]
     table_url = _table_url(settings.airtable_invoices_table)
-
-    # Try to find existing record by Invoice ID
     try:
-        formula = f"{{Invoice ID}} = '{invoice_id}'"
-        resp = httpx.get(
+        response = _request(
+            "PATCH",
             table_url,
-            headers=headers,
-            params={"filterByFormula": formula, "maxRecords": 1},
-            timeout=15.0,
+            json={
+                "performUpsert": {"fieldsToMergeOn": ["Invoice ID"]},
+                "records": [invoice_record],
+            },
         )
-        resp.raise_for_status()
-        data = resp.json()
-        records = data.get("records", [])
-    except Exception as exc:
-        logger.warning("Airtable lookup failed for %s: %s", invoice_id, exc)
-        return None
-
-    try:
-        if records:
-            # Update existing record
-            record_id = records[0]["id"]
-            resp = httpx.patch(
-                f"{table_url}/{record_id}",
-                headers=headers,
-                json={"fields": invoice_record["fields"]},
-                timeout=15.0,
-            )
-            resp.raise_for_status()
-            logger.info("Airtable: updated invoice %s (record %s)", invoice_id, record_id)
-            return resp.json()
-        else:
-            # Create new record
-            resp = httpx.post(
-                table_url,
-                headers=headers,
-                json={"records": [invoice_record]},
-                timeout=15.0,
-            )
-            resp.raise_for_status()
-            created = resp.json()
-            logger.info(
-                "Airtable: created invoice %s (record %s)",
-                invoice_id,
-                created["records"][0]["id"],
-            )
-            return created
+        result = response.json()
+        logger.info("Airtable: upserted invoice %s", invoice_id)
+        return result
     except Exception as exc:
         logger.warning("Airtable write failed for invoice %s: %s", invoice_id, exc)
         return None
 
 
 def _sync_line_items(invoice_id: str, line_items: list[dict]) -> None:
-    """Push line items to the Airtable Line Items table.
-
-    Uses a simple replace strategy: delete existing items for this invoice, then insert new ones.
-    """
+    """Replace the line items for this invoice in Airtable."""
     table_name = settings.airtable_line_items_table
-    if not table_name or not line_items:
+    if not table_name:
         return
 
-    headers = _headers()
     table_url = _table_url(table_name)
-
-    # Delete existing line items for this invoice
+    params = {
+        "filterByFormula": f"{{Invoice ID}} = {json.dumps(invoice_id)}",
+        "fields[]": "Invoice ID",
+        "pageSize": 100,
+    }
+    record_ids = []
     try:
-        formula = f"{{Invoice ID}} = '{invoice_id}'"
+        # Read every page before deleting so offsets are stable during pagination.
         while True:
-            resp = httpx.get(
-                table_url,
-                headers=headers,
-                params={"filterByFormula": formula, "fields": ["Invoice ID"], "pageSize": 100},
-                timeout=15.0,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            record_ids = [r["id"] for r in data.get("records", [])]
-            if not record_ids:
+            page = _request("GET", table_url, params=params).json()
+            record_ids.extend(record["id"] for record in page["records"])
+            offset = page.get("offset")
+            if not offset:
                 break
-            # Delete in batches of 10 (Airtable max per request)
-            for i in range(0, len(record_ids), 10):
-                batch = record_ids[i : i + 10]
-                resp = httpx.request(
-                    "DELETE",
-                    table_url,
-                    headers=headers,
-                    json={"records": batch},
-                    timeout=15.0,
-                )
-                resp.raise_for_status()
-            if not data.get("offset"):
-                break
+            params["offset"] = offset
+
+        for start in range(0, len(record_ids), BATCH_SIZE):
+            batch = record_ids[start : start + BATCH_SIZE]
+            _request("DELETE", table_url, params=[("records[]", record_id) for record_id in batch])
     except Exception as exc:
         logger.warning("Airtable: failed to clear line items for %s: %s", invoice_id, exc)
         return
 
-    # Insert new line items
     try:
         records = _build_line_item_records(invoice_id, line_items)
-        # Airtable max 10 records per create request
-        for i in range(0, len(records), 10):
-            batch = records[i : i + 10]
-            resp = httpx.post(
-                table_url,
-                headers=headers,
-                json={"records": batch},
-                timeout=15.0,
-            )
-            resp.raise_for_status()
+        for start in range(0, len(records), BATCH_SIZE):
+            _request("POST", table_url, json={"records": records[start : start + BATCH_SIZE]})
         logger.info("Airtable: synced %d line items for invoice %s", len(line_items), invoice_id)
     except Exception as exc:
         logger.warning("Airtable: failed to insert line items for %s: %s", invoice_id, exc)
