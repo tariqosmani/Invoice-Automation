@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -52,7 +52,11 @@ class TestAPIAuth:
         self,
         auth_client: AsyncClient,
         db_session: AsyncSession,
+        monkeypatch,
     ):
+        redis = AsyncMock()
+        redis.incr.return_value = 1
+        monkeypatch.setattr("app.core.redis.get_redis", AsyncMock(return_value=redis))
         raw_key = "test-valid-key-123"
         key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
         key = ApiKey(

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import tempfile
+from contextvars import ContextVar
 from pathlib import Path
 from typing import AsyncGenerator
 from unittest.mock import patch
@@ -12,23 +14,55 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from pydantic_settings.sources import DotEnvSettingsSource
 from sqlalchemy import NullPool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 # Set test environment before importing app modules
-os.environ["DATABASE_URL"] = "sqlite+aiosqlite:///test_invoice_processor.db"
+test_dir = Path(tempfile.mkdtemp(prefix="invoice-processor-tests-"))
+database_url = f"sqlite+aiosqlite:///{(test_dir / 'invoices.db').as_posix()}"
+os.environ["DATABASE_URL"] = database_url
 os.environ["STORAGE_BACKEND"] = "local"
-os.environ["STORAGE_PATH"] = tempfile.mkdtemp()
-os.environ["LLM_PROVIDER"] = "anthropic"
+os.environ["STORAGE_PATH"] = str(test_dir / "storage")
+os.environ["LLM_PROVIDER"] = "custom"
 os.environ["ANTHROPIC_API_KEY"] = "test-key"
+os.environ["OPENAI_API_KEY"] = "test-key"
+os.environ["CUSTOM_API_KEY"] = "test-key"
+os.environ["CUSTOM_API_BASE"] = "https://model.invalid/v1"
 os.environ["CONFIDENCE_THRESHOLD"] = "0.5"
 os.environ["DEBUG"] = "false"
+os.environ["SECRET_KEY"] = "test-secret-key"
+os.environ["ADMIN_API_KEY"] = "test-admin-key"
+os.environ["AIRTABLE_SYNC_ENABLED"] = "false"
+os.environ["XERO_ENABLED"] = "false"
+os.environ["N8N_ENABLED"] = "false"
+for name in (
+    "SMTP_HOST",
+    "SMTP_USER",
+    "SMTP_PASS",
+    "EMAIL_HOST",
+    "EMAIL_USERNAME",
+    "EMAIL_PASSWORD",
+    "APPROVAL_FROM_EMAIL",
+    "APPROVAL_RECIPIENT_EMAIL",
+    "PAYMENT_REMINDER_EMAIL",
+    "ADMIN_EMAIL",
+    "AIRTABLE_API_KEY",
+    "AIRTABLE_BASE_ID",
+    "AIRTABLE_INVOICES_TABLE",
+    "AIRTABLE_LINE_ITEMS_TABLE",
+    "N8N_WEBHOOK_URL",
+    "XERO_CLIENT_ID",
+    "XERO_CLIENT_SECRET",
+):
+    os.environ[name] = ""
 
-from app.database import Base, get_session  # noqa
-from app.main import app  # noqa
-
-# Bypass API key auth for all tests by default
-from app.core.auth import get_api_key  # noqa
+# Settings normally read the repository's .env even when environment variables win.
+with patch.object(DotEnvSettingsSource, "_read_env_files", return_value={}):
+    from app.core.auth import get_api_key
+    from app.database import Base, get_session
+    from app.database import engine as app_engine
+    from app.main import app
 
 
 async def _bypass_auth() -> None:
@@ -36,6 +70,52 @@ async def _bypass_auth() -> None:
 
 
 app.dependency_overrides[get_api_key] = _bypass_auth
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Block outbound sockets and DNS while allowing asyncio's internal socket pairs."""
+    attempted = False
+    creating_socketpair = ContextVar("creating_socketpair", default=False)
+    original_socketpair = socket.socketpair
+    original_connect = socket.socket.connect
+
+    def block(*args, **kwargs):
+        nonlocal attempted
+        attempted = True
+        pytest.fail("Tests must mock outbound network access")
+
+    def socketpair(*args, **kwargs):
+        # Python on Windows implements socketpair with a private loopback connection.
+        token = creating_socketpair.set(True)
+        try:
+            return original_socketpair(*args, **kwargs)
+        finally:
+            creating_socketpair.reset(token)
+
+    def connect(sock, address):
+        if creating_socketpair.get():
+            return original_connect(sock, address)
+        block()
+
+    monkeypatch.setattr(socket, "socketpair", socketpair)
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    for method in ("connect_ex", "sendto", "sendmsg"):
+        if hasattr(socket.socket, method):
+            monkeypatch.setattr(socket.socket, method, block)
+    for resolver in (
+        "getaddrinfo",
+        "gethostbyname",
+        "gethostbyname_ex",
+        "gethostbyaddr",
+        "getnameinfo",
+    ):
+        monkeypatch.setattr(socket, resolver, block)
+
+    yield
+
+    if attempted:
+        pytest.fail("Test attempted outbound network access")
 
 
 @pytest.fixture(scope="session")
@@ -47,10 +127,10 @@ def event_loop():
 
 
 @pytest_asyncio.fixture(autouse=True)
-async def setup_db():
+async def setup_db(no_network):
     """Create tables before each test, drop after."""
     engine = create_async_engine(
-        "sqlite+aiosqlite:///test_invoice_processor.db",
+        database_url,
         poolclass=NullPool,
         echo=False,
     )
@@ -60,22 +140,18 @@ async def setup_db():
 
     yield
 
+    await app_engine.dispose()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 
     await engine.dispose()
-
-    # Clean up test DB file
-    db_path = Path("test_invoice_processor.db")
-    if db_path.exists():
-        db_path.unlink()
 
 
 @pytest_asyncio.fixture
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
     """Provide a test database session."""
     engine = create_async_engine(
-        "sqlite+aiosqlite:///test_invoice_processor.db",
+        database_url,
         poolclass=NullPool,
         echo=False,
     )
