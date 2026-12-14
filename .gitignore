@@ -76,3 +76,6 @@ test_invoice_processor.db
 archive/
 *.db-shm
 *.db-wal
+
+# Saved model answers from scripts/evaluate.py
+data/eval_results.json
