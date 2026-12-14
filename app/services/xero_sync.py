@@ -24,6 +24,7 @@ from app.config import settings
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.processing_log import ProcessingLog
 from app.models.xero_credential import XeroCredential
+from app.services.risk import open_flags
 from app.services.xero_client import (
     XeroClient,
     build_invoice_model,
@@ -283,6 +284,10 @@ async def push_invoice_to_xero(
     org_id = invoice.organization_id
     if not org_id:
         logger.info("Invoice %s has no organization — skipping Xero sync", invoice.id)
+        return None
+
+    if await open_flags(db, invoice.id):
+        logger.info("Invoice %s has open risk flags. Skipping Xero bill", invoice.id)
         return None
 
     # Load credential from DB

@@ -143,6 +143,7 @@ async def redeem_approval_token(
     from app.models.approval_token import ApprovalToken
     from app.models.invoice import ApprovalStatus, Invoice
     from app.models.processing_log import ProcessingLog
+    from app.services.risk import open_flags
 
     result = await db.execute(select(ApprovalToken).where(ApprovalToken.token == token_str))
     token = result.scalar_one_or_none()
@@ -155,6 +156,9 @@ async def redeem_approval_token(
 
     if token.expires_at < datetime.utcnow().replace(tzinfo=token.expires_at.tzinfo):
         return {"success": False, "error": "Approval token has expired"}
+
+    if action == "approved" and await open_flags(db, token.invoice_id):
+        return {"success": False, "error": "This invoice has open risk flags"}
 
     # A conditional write prevents simultaneous submissions from both redeeming the token.
     consumed = await db.scalar(

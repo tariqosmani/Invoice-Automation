@@ -55,18 +55,6 @@ def validate_file(filename: str, content: bytes) -> str:
     return ext
 
 
-async def check_duplicate(
-    db: AsyncSession, content: bytes, vendor_name: Optional[str] = None
-) -> bool:
-    """Check if an invoice with the same content hash already exists."""
-    content_hash = hashlib.sha256(content).hexdigest()
-
-    # Simple check: same hash in filename (we store hash in metadata)
-    # More advanced: check invoice_number + vendor_name after extraction
-    result = await db.execute(select(Invoice).where(Invoice.file_path.contains(content_hash[:16])))
-    return result.scalar_one_or_none() is not None
-
-
 async def create_invoice_record(
     db: AsyncSession,
     filename: str,

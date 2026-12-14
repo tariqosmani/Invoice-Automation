@@ -216,6 +216,13 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             await _log_step(session, invoice_id, "payment_terms", "failed", str(exc))
             invoice = await _load_invoice_with_extraction(session, invoice_id)
 
+        # ── Step 8b: Risk checks ──
+        # Not wrapped in try: if the checks cannot run, the invoice must not go through.
+        from app.services.risk import run_risk_checks
+
+        flags = await run_risk_checks(session, invoice.id)
+        await _log_step(session, invoice_id, "risk", "success", f"{len(flags)} open flag(s)")
+
         # ── Step 9: Approval Workflow ──
         try:
             from app.models.approval_token import ApprovalToken
@@ -231,7 +238,9 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             # If threshold > 0, only invoices above that amount need approval
             needs_approval = threshold == 0 or (grand_total is not None and grand_total > threshold)
 
-            if invoice.approval_status in (ApprovalStatus.approved, ApprovalStatus.rejected):
+            if flags:
+                result["approval"] = {"status": "held"}
+            elif invoice.approval_status in (ApprovalStatus.approved, ApprovalStatus.rejected):
                 result["approval"] = {"status": invoice.approval_status.value}
             elif needs_approval:
                 token = await session.scalar(

@@ -69,8 +69,9 @@ python scripts/xero_auth_cli.py
 ## Code notes
 
 - Async SQLAlchemy: load relationships with `selectinload()`. A lazy load raises an error.
+- Risk flags (`services/risk.py`) hold an invoice until a named person clears them. Anything that approves or pushes an invoice must check `open_flags()`. See `docs/RISK_CHECKS.md`.
 - UUID primary keys. SQLite stores them as 32 hex characters without dashes, and datetimes without timezone.
-- `init_db()` creates missing tables only; it does not change existing ones. Use Alembic for schema changes (`001` → `002` → `003`).
+- `init_db()` creates missing tables only; it does not change existing ones. Use Alembic for schema changes (`001` → `002` → `003` → `004`).
 - Xero push needs `invoice.organization_id` to match the credential (default is the all-zero UUID).
 - `xero-python` 15: register both token getter and saver, include `scope` in the token, use `date` objects and SDK enums.
 - Tests use a temporary SQLite database, mock Celery and bypass API key auth (`tests/conftest.py`).
@@ -79,5 +80,4 @@ python scripts/xero_auth_cli.py
 
 Remove each line when it is fixed. Tests pass despite these, because they do not cover them. Task list: `docs/CODEX_TASKS.md`; features: `docs/ROADMAP.md`.
 
-9. Duplicate detection is never called.
 11. 34-line invoices got no usable answer, likely the 4096-token reply limit. Limit raised to 16384; not yet confirmed with the real model (`python scripts/evaluate.py --fresh`).

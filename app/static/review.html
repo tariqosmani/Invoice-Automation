@@ -26,6 +26,9 @@
   .fields input { font-size: 15px; }
   .low input { border: 2px solid var(--warn); }
   .low span, .reasons { color: var(--warn); }
+  .risk { border: 2px solid var(--warn); padding: 0 12px 8px; }
+  .risk li { margin: 8px 0; }
+  .risk li button { margin-left: 8px; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
   #message:not(:empty) { padding: 8px 16px; border-bottom: 1px solid var(--line); }
   @media (max-width: 800px) { .detail { grid-template-columns: minmax(0, 1fr); } }
@@ -83,6 +86,12 @@
       <h2 id="title"></h2>
       <p id="state"></p>
       <ul class="reasons" id="reasons"></ul>
+      <section id="risk" class="risk" hidden>
+        <h3>Risk flags</h3>
+        <label>Your name <input id="person" maxlength="100" autocomplete="name"></label>
+        <ul id="flags"></ul>
+      </section>
+      <div class="actions"><button type="button" id="bank" hidden>Save these bank details to the vendor record</button></div>
       <form id="edit">
         <div class="fields" id="fields"></div>
         <div class="actions">

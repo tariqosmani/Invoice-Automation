@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -15,6 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import get_api_key
 from app.database import get_session
+from app.schemas import BankDetails, BankDetailsRequest
+
+logger = logging.getLogger(__name__)
 
 # ─── Schemas ───────────────────────────────────────────────────────
 
@@ -315,3 +319,39 @@ async def update_vendor(
     await db.flush()
     await db.refresh(vendor)
     return VendorResponse.model_validate(vendor)
+
+
+@vendors_router.put("/{vendor_id}/bank-details", response_model=BankDetails)
+async def set_vendor_bank_details(
+    vendor_id: uuid.UUID,
+    request: BankDetailsRequest,
+    db: AsyncSession = Depends(get_session),
+) -> BankDetails:
+    """The only way to record or change a vendor's bank details."""
+    from app.models.risk import VendorBankDetails
+    from app.models.vendor import Vendor
+
+    if await db.get(Vendor, vendor_id) is None:
+        raise HTTPException(status_code=404, detail="Vendor not found")
+    values = request.model_dump(exclude={"changed_by"})
+    if not any(values.values()):
+        raise HTTPException(status_code=422, detail="Give an IBAN, account number or SWIFT code")
+
+    record = await db.get(VendorBankDetails, vendor_id)
+    if record is None:
+        record = VendorBankDetails(vendor_id=vendor_id)
+        db.add(record)
+    before = BankDetails.model_validate(record).model_dump()
+    for field, value in values.items():
+        setattr(record, field, value)
+    record.updated_by = request.changed_by
+    await db.flush()
+    # ponytail: history lives in the server log; add a table if it must be queryable.
+    logger.warning(
+        "Bank details of vendor %s changed by %s: %s -> %s",
+        vendor_id,
+        request.changed_by,
+        before,
+        values,
+    )
+    return BankDetails.model_validate(record)

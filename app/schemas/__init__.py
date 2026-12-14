@@ -7,7 +7,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Optional
 
-from pydantic import BaseModel, BeforeValidator, Field, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+)
 from sqlalchemy import Numeric, String
 
 from app.models.extracted_data import ExtractedData
@@ -80,6 +87,41 @@ class ExtractedDataResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# ─── Risk ─────────────────────────────────────────────────────────
+
+
+PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class RiskFlagResponse(BaseModel):
+    id: uuid.UUID
+    code: str
+    reason: str
+    created_at: datetime
+    cleared_at: Optional[datetime] = None
+    cleared_by: Optional[str] = None
+    note: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class ClearFlagRequest(BaseModel):
+    cleared_by: PersonName
+    note: Optional[str] = Field(None, max_length=1000)
+
+
+class BankDetails(BaseModel):
+    iban: Optional[str] = Field(None, max_length=50)
+    account: Optional[str] = Field(None, max_length=100)
+    swift: Optional[str] = Field(None, max_length=20)
+
+    model_config = {"from_attributes": True}
+
+
+class BankDetailsRequest(BankDetails):
+    changed_by: PersonName
+
+
 # ─── Invoice ──────────────────────────────────────────────────────
 
 
@@ -101,6 +143,9 @@ class InvoiceResponse(BaseModel):
 
     approval_status: str
     confidence: dict[str, float] = {}
+    risk_flags: list[RiskFlagResponse] = []
+    vendor_id: Optional[uuid.UUID] = None
+    vendor_record_bank: Optional[BankDetails] = None
 
     extracted_data: Optional[ExtractedDataResponse] = None
     line_items: list[LineItemResponse] = []

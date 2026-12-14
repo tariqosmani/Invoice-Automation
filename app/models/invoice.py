@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from app.models.organization import Organization
     from app.models.po_match import POMatch
     from app.models.processing_log import ProcessingLog
+    from app.models.risk import RiskFlag
     from app.models.webhook_delivery import WebhookDelivery
 
 
@@ -149,6 +150,9 @@ class Invoice(Base):
     )
     processing_logs: Mapped[list[ProcessingLog]] = relationship(
         "ProcessingLog", back_populates="invoice", cascade="all, delete-orphan"
+    )
+    risk_flags: Mapped[list[RiskFlag]] = relationship(
+        "RiskFlag", back_populates="invoice", cascade="all, delete-orphan"
     )
     approval_tokens: Mapped[list[ApprovalToken]] = relationship(
         "ApprovalToken", back_populates="invoice", cascade="all, delete-orphan"

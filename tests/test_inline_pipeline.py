@@ -30,12 +30,16 @@ async def test_upload_batch_and_reprocess_run_with_no_redis(client, db_session, 
         llm_client,
         "extract",
         Mock(
-            return_value={
-                "invoice_number": "INL-1",
-                "vendor_name": "Supplier",
-                "grand_total": 10,
-                "line_items": [],
-            }
+            side_effect=[
+                {
+                    "invoice_number": f"INL-{number}",
+                    "vendor_name": "Supplier",
+                    "grand_total": 10,
+                    "line_items": [],
+                }
+                # Three uploads, then a reprocess of the first.
+                for number in (1, 2, 3, 1)
+            ]
         ),
     )
     db_session.add(
@@ -65,15 +69,20 @@ async def test_upload_batch_and_reprocess_run_with_no_redis(client, db_session, 
     assert configured.status_code == 200
     assert "secret" not in configured.json()
     await db_session.commit()
-    image = BytesIO()
-    Image.new("RGB", (16, 16)).save(image, format="PNG")
-    upload = ("inline.png", image.getvalue(), "image/png")
+    uploads = []
+    for colour in ("black", "white", "red"):
+        image = BytesIO()
+        Image.new("RGB", (16, 16), colour).save(image, format="PNG")
+        uploads.append(("inline.png", image.getvalue(), "image/png"))
+    upload = uploads[0]
 
     single = await client.post("/api/v1/invoices/upload", files={"file": upload})
     assert single.status_code == 201
     invoice = single.json()
     assert invoice["status"] == "done"
-    batch = await client.post("/api/v1/invoices/upload/batch", files=[("files", upload)] * 2)
+    batch = await client.post(
+        "/api/v1/invoices/upload/batch", files=[("files", other) for other in uploads[1:]]
+    )
     assert batch.status_code == 201
     assert [item["status"] for item in batch.json()] == ["done", "done"]
     repeat = await client.post(f"/api/v1/invoices/{invoice['id']}/reprocess")

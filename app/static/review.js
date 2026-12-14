@@ -23,8 +23,8 @@ function show(view) {
   $("signout").hidden = view === "login";
 }
 
-async function api(path, options = {}) {
-  const response = await fetch("/api/v1/invoices" + path, {
+async function api(path, options = {}, base = "/api/v1/invoices") {
+  const response = await fetch(base + path, {
     ...options,
     headers: { "X-API-Key": sessionStorage.getItem("apiKey"), "Content-Type": "application/json" },
   });
@@ -86,9 +86,9 @@ async function openInvoice(id) {
 
   const reasons = log.filter((entry) =>
     ["failed", "needs_review"].includes(entry.status) ||
-    ["validation", "po_matching"].includes(entry.step)).map((entry) => `${entry.step}: ${entry.message}`);
+    ["validation", "po_matching"].includes(entry.step))
+    .filter((entry) => entry.step !== "risk").map((entry) => `${entry.step}: ${entry.message}`);
   if (invoice.error_message) reasons.push(invoice.error_message);
-  if (invoice.is_duplicate) reasons.push("Marked as a duplicate");
   $("reasons").replaceChildren(
     ...(invoice.status === "done" ? [] : reasons).map((reason) => element("li", reason)));
 
@@ -114,8 +114,29 @@ async function openInvoice(id) {
   $("log").replaceChildren(...log.map((entry) =>
     element("li", `${entry.created_at.slice(0, 19).replace("T", " ")} ${entry.step}: ${entry.status}. ${entry.message || ""}`)));
 
+  const held = invoice.risk_flags.some((flag) => !flag.cleared_at);
+  $("risk").hidden = !invoice.risk_flags.length;
+  $("flags").replaceChildren(...invoice.risk_flags.map((flag) => {
+    const item = element("li", flag.reason);
+    if (flag.cleared_at) {
+      item.append(element("em", ` Cleared by ${flag.cleared_by} on ${flag.cleared_at.slice(0, 10)}.`));
+    } else {
+      const clear = element("button", "Clear");
+      clear.type = "button";
+      clear.addEventListener("click", () => run(() => clearFlag(flag.id)));
+      item.append(clear);
+    }
+    return item;
+  }));
+
+  const bank = {
+    iban: data.vendor_bank_iban, account: data.vendor_bank_account, swift: data.vendor_bank_swift,
+  };
+  $("bank").hidden = !invoice.vendor_id || !Object.values(bank).some(Boolean);
+  $("bank").onclick = () => run(() => saveBank(invoice.vendor_id, bank, invoice.vendor_record_bank));
+
   const decided = ["approved", "rejected"].includes(invoice.approval_status);
-  $("approve").disabled = decided || invoice.status !== "done";
+  $("approve").disabled = decided || held || invoice.status !== "done";
   $("reject").disabled = decided;
   $("pages").replaceChildren(element("p", "Loading document..."));
   show("detail");
@@ -134,6 +155,39 @@ async function openInvoice(id) {
   }
 }
 
+// Clearing and bank changes are recorded under a person's name.
+function personName() {
+  const name = $("person").value.trim() || (prompt("Your name (it is recorded):") || "").trim();
+  if (!name) throw new Error("Enter your name first.");
+  sessionStorage.setItem("person", name);
+  $("person").value = name;
+  return name;
+}
+
+async function clearFlag(flagId) {
+  const name = personName();
+  const note = prompt("Why is this safe? (optional note)");
+  if (note === null) return;
+  await api(`/${current}/flags/${flagId}/clear`, {
+    method: "POST",
+    body: JSON.stringify({ cleared_by: name, note: note.trim() || null }),
+  });
+  await openInvoice(current);
+  $("message").textContent = "Flag cleared. Press Save and mark reviewed when every flag is cleared.";
+}
+
+async function saveBank(vendorId, bank, record) {
+  const name = personName();
+  const show = (details) =>
+    Object.entries(details || {}).filter(([, value]) => value).map(([key, value]) => `${key}: ${value}`).join(", ") || "none";
+  if (!confirm(`Change the vendor's trusted bank details?\n\nNow: ${show(record)}\nNew: ${show(bank)}\n\nOnly do this after confirming with the vendor.`)) return;
+  await api(`/${vendorId}/bank-details`,
+    { method: "PUT", body: JSON.stringify({ ...bank, changed_by: name }) }, "/api/v1/vendors");
+  await openInvoice(current);
+  $("message").textContent = "Vendor bank details saved.";
+}
+
+$("person").value = sessionStorage.getItem("person") || "";
 $("login").addEventListener("submit", (event) => {
   event.preventDefault();
   sessionStorage.setItem("apiKey", $("key").value.trim());
@@ -161,7 +215,9 @@ $("edit").addEventListener("submit", (event) => {
   run(async () => {
     await api(`/${current}/review`, { method: "PATCH", body: JSON.stringify({ corrections }) });
     await openInvoice(current);
-    $("message").textContent = `Saved. ${corrections.length} field(s) corrected.`;
+    const held = !$("risk").hidden && $("flags").querySelector("button");
+    $("message").textContent = `Saved. ${corrections.length} field(s) corrected.` +
+      (held ? " The invoice stays on hold until the risk flags are cleared." : "");
   });
 });
 

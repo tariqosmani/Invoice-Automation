@@ -24,7 +24,9 @@ from app.models.extracted_data import ExtractedData
 from app.models.extraction_confidence import ExtractionConfidence
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceSource, InvoiceStatus
 from app.models.processing_log import ProcessingLog
+from app.models.risk import RiskFlag, VendorBankDetails
 from app.schemas import (
+    ClearFlagRequest,
     DashboardStats,
     InvoiceListResponse,
     InvoiceResponse,
@@ -32,11 +34,14 @@ from app.schemas import (
     ProcessingLogResponse,
     ReviewRequest,
     ReviewResponse,
+    RiskFlagResponse,
     UploadResponse,
 )
 from app.services.approval import send_approval_webhook
 from app.services.ingestion import create_invoice_record
 from app.services.preprocessor import convert_to_images
+from app.services.risk import DUPLICATE_CODES, open_flags, run_risk_checks
+from app.services.vendor_matching import match_vendor
 from app.workers.invoice_worker import dispatch_invoice
 
 logger = logging.getLogger(__name__)
@@ -384,6 +389,7 @@ async def get_invoice(
         .options(selectinload(Invoice.line_items))
         .options(selectinload(Invoice.confidence_scores))
         .options(selectinload(Invoice.processing_logs))
+        .options(selectinload(Invoice.risk_flags))
         .where(Invoice.id == invoice_id)
     )
     invoice = result.scalar_one_or_none()
@@ -394,7 +400,12 @@ async def get_invoice(
     ed = invoice.extracted_data
     items = invoice.line_items or []
 
+    record = invoice.vendor_id and await db.get(VendorBankDetails, invoice.vendor_id)
+
     return InvoiceResponse(
+        risk_flags=sorted(invoice.risk_flags, key=lambda flag: (flag.created_at, flag.code)),
+        vendor_id=invoice.vendor_id,
+        vendor_record_bank=record,
         id=invoice.id,
         organization_id=invoice.organization_id,
         status=invoice.status.value if hasattr(invoice.status, "value") else invoice.status,
@@ -484,6 +495,8 @@ async def _decide(db: AsyncSession, invoice_id: uuid.UUID, decision: ApprovalSta
         raise HTTPException(status_code=409, detail="This invoice already has a decision")
     if decision == ApprovalStatus.approved and invoice.status != InvoiceStatus.done:
         raise HTTPException(status_code=409, detail="Review the invoice before approving it")
+    if decision == ApprovalStatus.approved and await open_flags(db, invoice_id):
+        raise HTTPException(status_code=409, detail="Clear the risk flags before approving")
 
     invoice.approval_status = decision
     # Links already sent by email must not change the decision afterwards.
@@ -563,6 +576,12 @@ async def review_invoice(
 
     corrections_applied = len(request.corrections)
 
+    # A corrected vendor name may now belong to another vendor record.
+    if any(c.field_name == "vendor_name" for c in request.corrections):
+        invoice.vendor_id = ed.vendor_id = None
+        await db.flush()
+        await match_vendor(str(invoice_id), db)
+
     # Mark as done
     invoice.status = InvoiceStatus.done
     invoice.needs_review = False
@@ -577,9 +596,10 @@ async def review_invoice(
             message=f"Human review: {corrections_applied} corrections applied",
         )
     )
-    await db.flush()
+    # Runs on the corrected values. Open flags put the invoice back on hold.
+    await run_risk_checks(db, invoice_id)
 
-    if settings.xero_enabled:
+    if settings.xero_enabled and invoice.status == InvoiceStatus.done:
         from app.services.xero_sync import push_invoice_to_xero
 
         await db.commit()
@@ -596,6 +616,39 @@ async def review_invoice(
         status=invoice.status.value,
         corrections_applied=corrections_applied,
     )
+
+
+@router.post("/{invoice_id}/flags/{flag_id}/clear", response_model=RiskFlagResponse)
+async def clear_flag(
+    invoice_id: uuid.UUID,
+    flag_id: uuid.UUID,
+    request: ClearFlagRequest,
+    db: AsyncSession = Depends(get_session),
+) -> RiskFlag:
+    """A named person accepts one finding. The invoice still needs its normal review."""
+    flag = await db.get(RiskFlag, flag_id)
+    if flag is None or flag.invoice_id != invoice_id:
+        raise HTTPException(status_code=404, detail="Flag not found")
+    if flag.cleared_at is not None:
+        raise HTTPException(status_code=409, detail="This flag is already cleared")
+
+    flag.cleared_at = datetime.utcnow()
+    flag.cleared_by = request.cleared_by
+    flag.note = request.note
+    db.add(
+        ProcessingLog(
+            invoice_id=invoice_id,
+            step="risk",
+            status="cleared",
+            message=f"Cleared by {request.cleared_by}: {flag.reason}"
+            + (f". Note: {request.note}" if request.note else ""),
+        )
+    )
+    await db.flush()
+    invoice = await db.get(Invoice, invoice_id)
+    invoice.is_duplicate = any(f.code in DUPLICATE_CODES for f in await open_flags(db, invoice_id))
+    await db.commit()
+    return flag
 
 
 @router.post("/{invoice_id}/reprocess")

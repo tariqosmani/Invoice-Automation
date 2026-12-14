@@ -247,3 +247,27 @@ async def test_pipeline_finishes_after_vendor_matching_write_error(pipeline_invo
             )
         )
         assert "line_items.invoice_id" in log.message
+
+
+async def test_pipeline_holds_a_duplicate_and_does_not_auto_approve(pipeline_invoice):
+    invoice_id, content, _ = pipeline_invoice
+    await invoice_worker._run_pipeline(str(invoice_id))
+    async with async_session_factory() as session:
+        copy = Invoice(
+            file_path=storage.save("pipeline/copy.png", content),
+            original_filename="copy.png",
+            file_type="png",
+            file_size=len(content),
+        )
+        session.add(copy)
+        await session.commit()
+
+    result = await invoice_worker._run_pipeline(str(copy.id))
+
+    assert result["status"] == "needs_review", result
+    async with async_session_factory() as session:
+        saved = await session.get(Invoice, copy.id)
+        assert (saved.is_duplicate, saved.approval_status) == (
+            True,
+            ApprovalStatus.pending_approval,
+        )

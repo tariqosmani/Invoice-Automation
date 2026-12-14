@@ -17,6 +17,7 @@ from app.models.organization import Organization
 from app.models.po_match import POMatch
 from app.models.processing_log import ProcessingLog
 from app.models.purchase_order import POStatus, PurchaseOrder
+from app.models.risk import RiskFlag, VendorBankDetails
 from app.models.vendor import Vendor
 from app.models.webhook_delivery import WebhookDelivery
 from app.models.xero_credential import XeroCredential
@@ -40,5 +41,7 @@ __all__ = [
     "POStatus",
     "POMatch",
     "Vendor",
+    "VendorBankDetails",
+    "RiskFlag",
     "WebhookDelivery",
 ]
