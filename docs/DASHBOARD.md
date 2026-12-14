@@ -40,3 +40,16 @@ older invoices are also estimated at the new prices.
 
 Approvals made by a person were already in the processing log, so old ones count.
 Automatic approvals were not logged before this change, so those invoices are left out of the average.
+
+## Names on the screen
+
+| Screen | Number above |
+|--------|--------------|
+| Done without a person | Touchless rate, shown as a count and a percent |
+| Had a problem | Exception rate, shown as a count and a percent |
+| N invoices need your attention | On hold now |
+| What needs fixing | Hold reasons |
+| Time to approve | Receipt to approval |
+| AI use per invoice | AI tokens per invoice |
+
+"Where your invoices are" counts invoices by status, including waiting and processing ones.

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Invoice review</title>
 <style>
-  :root { color-scheme: light dark; --line: #8885; --warn: #b7791f; }
+  :root { color-scheme: light; --line: #8885; --warn: #b7791f; }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body { margin: 0; font: 15px/1.45 system-ui, sans-serif; }
@@ -29,11 +29,28 @@
   .risk { border: 2px solid var(--warn); padding: 0 12px 8px; }
   .risk li { margin: 8px 0; }
   .risk li button { margin-left: 8px; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-  .tiles div { border: 1px solid var(--line); padding: 10px 12px; }
-  .tiles dt { font-size: 12px; }
-  .tiles dd { margin: 4px 0 0; font-size: 22px; overflow-wrap: anywhere; }
-  .tiles small { display: block; font-size: 12px; }
+  #stats { max-width: 1000px; margin: 0 auto; }
+  #stats h3 { margin: 28px 0 4px; }
+  .hint { margin: 0 0 8px; font-size: 13px; opacity: .75; }
+  .banner { border: 1px solid var(--line); border-left: 6px solid #2e9e5b; border-radius: 8px; padding: 14px 16px; font-size: 18px; }
+  .banner.alert { border-left-color: var(--warn); }
+  .stack { display: flex; gap: 2px; height: 18px; border-radius: 6px; overflow: hidden; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .legend button { display: flex; align-items: center; gap: 8px; }
+  .dot { width: 12px; height: 12px; border-radius: 3px; }
+  .done { background: #2e9e5b; }
+  .needs_review { background: #d69a1e; }
+  .failed { background: #d9534f; }
+  .waiting { background: #8a8f98; }
+  .holds { list-style: none; margin: 0; padding: 0; }
+  .holds li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .holds p { margin: 2px 0 0; font-size: 13px; opacity: .75; }
+  .holds .meter { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: var(--warn); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 8px 0 20px; }
+  .tiles div { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .tiles dt { font-size: 14px; font-weight: 600; }
+  .tiles dd { margin: 6px 0 0; font-size: 28px; font-weight: 700; overflow-wrap: anywhere; }
+  .tiles small { display: block; font-size: 13px; font-weight: 400; opacity: .75; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
   #message:not(:empty) { padding: 8px 16px; border-bottom: 1px solid var(--line); }
   @media (max-width: 800px) { .detail { grid-template-columns: minmax(0, 1fr); } }
@@ -88,14 +105,31 @@
 
   <section id="stats" hidden>
     <h2>Dashboard</h2>
-    <p id="basis"></p>
+    <div class="banner" id="banner"></div>
+
+    <h3>Where your invoices are</h3>
+    <p class="hint">Click a group to see those invoices.</p>
+    <div class="stack" id="stack" aria-hidden="true"></div>
+    <div class="legend" id="legend"></div>
+
+    <div id="holdbox">
+      <h3>What needs fixing</h3>
+      <ul class="holds" id="holds"></ul>
+    </div>
+
+    <h3>How well it works</h3>
     <dl class="tiles" id="tiles"></dl>
-    <h3>Why invoices are on hold now</h3>
-    <p>One invoice can have more than one reason.</p>
-    <table>
-      <thead><tr><th>Reason</th><th>Invoices</th></tr></thead>
-      <tbody id="holds"></tbody>
-    </table>
+
+    <details>
+      <summary>How these numbers are counted</summary>
+      <p>All time. Waiting and processing invoices are left out of the rates and averages.</p>
+      <ul>
+        <li><b>Done without a person</b>: approved automatically, never flagged, edited or reprocessed.</li>
+        <li><b>Had a problem</b>: failed, needs review, was flagged once, or was saved on this screen.</li>
+        <li><b>Time to approve</b>: from arrival to approval, for approved invoices.</li>
+        <li><b>AI use and cost</b>: only invoices whose token count was recorded. Cost is an estimate.</li>
+      </ul>
+    </details>
   </section>
 
   <section id="detail" class="detail" hidden>

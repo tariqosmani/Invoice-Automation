@@ -6,16 +6,17 @@ const FIELDS = [
   "vendor_bank_iban", "vendor_bank_account", "vendor_bank_swift", "vendor_email", "customer_name",
 ];
 const LOW = 0.8;
+// What happened, and what the person can do about it.
 const REASONS = {
-  same_file: "Same file as another invoice",
-  same_number: "Same vendor and invoice number",
-  similar_invoice: "Similar invoice already exists",
-  bank_changed: "Bank details differ",
-  unusual_amount: "Unusual amount",
-  totals: "Totals do not add up",
-  po_mismatch: "Does not match the purchase order",
-  processing_failed: "Processing failed",
-  checks_or_low_confidence: "Failed checks or low confidence",
+  same_file: ["Same file uploaded twice", "Compare the two, then reject the copy or clear the flag."],
+  same_number: ["Invoice number already used", "Check you are not paying this vendor twice."],
+  similar_invoice: ["Looks like an earlier invoice", "Check you are not paying this vendor twice."],
+  bank_changed: ["Bank details changed", "Confirm with the vendor before paying."],
+  unusual_amount: ["Amount is unusually high", "Check the total against the document."],
+  totals: ["Totals do not add up", "Correct the amounts, then save."],
+  po_mismatch: ["Does not match the purchase order", "Compare the invoice with the order."],
+  processing_failed: ["Could not be read", "Open the invoice and look at its processing log."],
+  checks_or_low_confidence: ["Please check the details", "Correct any wrong fields, then save."],
 };
 let page = 1;
 let current = null;
@@ -87,27 +88,83 @@ async function loadList() {
   show("list");
 }
 
-const percent = (value) => (value === null ? "-" : `${Math.round(value * 100)}%`);
 const dollars = (value) => (value === null ? "cost unknown" : `$${value.toFixed(4)}`);
 const count = (value) => Math.round(value).toLocaleString("en-US");
+const plural = (n) => `${n} invoice${n === 1 ? "" : "s"}`;
 
 function duration(hours) {
-  if (hours === null) return "-";
   if (hours < 1) return `${Math.round(hours * 60)} min`;
-  return hours < 48 ? `${hours.toFixed(1)} h` : `${(hours / 24).toFixed(1)} days`;
+  return hours < 48 ? `${hours.toFixed(1)} hours` : `${(hours / 24).toFixed(1)} days`;
+}
+
+// Open the invoice list showing one status.
+function showInvoices(status) {
+  $("filters").reset();
+  $("filters").elements.status.value = status;
+  page = 1;
+  run(loadList);
+}
+
+function linkButton(text, status) {
+  const button = element("button", text);
+  button.type = "button";
+  button.addEventListener("click", () => showInvoices(status));
+  return button;
 }
 
 async function loadStats() {
-  const { operations: ops } = await api("/stats");
-  $("basis").textContent = `${ops.finished} finished invoice(s), all time.`;
+  const { operations: ops, invoices_by_status: by } = await api("/stats");
+
+  $("banner").textContent = ops.held
+    ? `${plural(ops.held)} ${ops.held === 1 ? "needs" : "need"} your attention.`
+    : "Nothing needs your attention.";
+  $("banner").classList.toggle("alert", ops.held > 0);
+
+  const groups = [
+    ["done", "Done", by.done || 0, "done"],
+    ["needs_review", "Needs review", by.needs_review || 0, "needs_review"],
+    ["failed", "Failed", by.failed || 0, "failed"],
+    ["waiting", "Waiting", by.pending || 0, "pending"],
+    ["waiting", "Processing", by.processing || 0, "processing"],
+  ].filter(([, , n]) => n);
+  $("stack").replaceChildren(...groups.map(([color, , n]) => {
+    const part = element("span", "", color);
+    part.style.flex = n;
+    return part;
+  }));
+  $("legend").replaceChildren(...groups.map(([color, name, n, status]) => {
+    const button = linkButton("", status);
+    button.append(element("span", "", "dot " + color), `${name}: ${n}`);
+    return button;
+  }));
+  if (!groups.length) $("legend").textContent = "No invoices yet.";
+
+  $("holdbox").hidden = !ops.hold_reasons.length;
+  $("holds").replaceChildren(...ops.hold_reasons.map((hold) => {
+    const [title, help] = REASONS[hold.reason] || [hold.reason, ""];
+    const text = element("div");
+    text.append(element("b", `${title} (${hold.count})`), element("p", help));
+    const meter = element("span", "", "meter");
+    meter.style.width = `${(hold.count / ops.held) * 100}%`;
+    const item = document.createElement("li");
+    item.append(text, linkButton("Show", hold.reason === "processing_failed" ? "failed" : "needs_review"), meter);
+    return item;
+  }));
+
+  const outOf = (rate) => (rate === null ? "-" : `${Math.round(rate * ops.finished)} of ${ops.finished}`);
+  const share = (rate, text) => (rate === null ? "No finished invoices yet" : `${Math.round(rate * 100)}% ${text}`);
+  const tokens = ops.avg_tokens;
   $("tiles").replaceChildren(...[
-    ["Touchless rate", percent(ops.touchless_rate), "No person touched it"],
-    ["Exception rate", percent(ops.exception_rate), "Had a problem"],
-    ["On hold now", ops.held, "Need review or failed"],
-    ["Receipt to approval", duration(ops.avg_hours_to_approval), `Average of ${ops.approval_count} approved`],
-    ["AI tokens per invoice", ops.avg_tokens === null ? "unknown" : count(ops.avg_tokens),
-      `Known for ${ops.usage_known}, unknown for ${ops.usage_unknown}`],
-    ["AI cost per invoice", dollars(ops.avg_cost_usd), "Estimate from the set prices"],
+    ["Done without a person", outOf(ops.touchless_rate), share(ops.touchless_rate, "of finished invoices")],
+    ["Had a problem", outOf(ops.exception_rate), share(ops.exception_rate, "of finished invoices")],
+    ["Time to approve", ops.avg_hours_to_approval === null ? "-" : duration(ops.avg_hours_to_approval),
+      ops.approval_count ? `Average of ${plural(ops.approval_count)}` : "Nothing approved yet"],
+    ["AI use per invoice", tokens === null ? "None yet" : `${count(tokens)} tokens`,
+      tokens === null ? "Appears after you process a new invoice"
+        : `Recorded for ${ops.usage_known} of ${ops.finished}`],
+    ["AI cost per invoice", ops.avg_cost_usd !== null ? dollars(ops.avg_cost_usd) : "-",
+      ops.avg_cost_usd !== null ? "Estimate"
+        : tokens === null ? "Needs recorded AI use first" : "Set the AI prices in .env to see this"],
   ].map(([name, value, note]) => {
     const tile = document.createElement("div");
     const number = element("dd", value);
@@ -115,16 +172,6 @@ async function loadStats() {
     tile.append(element("dt", name), number);
     return tile;
   }));
-  $("holds").replaceChildren(...ops.hold_reasons.map((hold) => {
-    const row = document.createElement("tr");
-    row.append(element("td", REASONS[hold.reason] || hold.reason), element("td", hold.count));
-    return row;
-  }));
-  if (!ops.hold_reasons.length) {
-    const row = document.createElement("tr");
-    row.append(element("td", "Nothing is on hold."), element("td", 0));
-    $("holds").append(row);
-  }
   show("stats");
 }
 
