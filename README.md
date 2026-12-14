@@ -1,27 +1,34 @@
 # 📄 Invoice Processing Automation System
 
-[![CI](https://github.com/tairq/Invoice-Automation/actions/workflows/ci.yml/badge.svg)](https://github.com/tairq/Invoice-Automation/actions/workflows/ci.yml)
+[![CI](https://github.com/tariqosmani/Invoice-Automation/actions/workflows/ci.yml/badge.svg)](https://github.com/tariqosmani/Invoice-Automation/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-AI-powered invoice processing that handles **any kind of invoice** automatically — PDFs, scanned images, digital invoices — extracting structured data with Claude AI and processing them through a complete pipeline from ingestion to export.
+AI-powered invoice processing that handles **any kind of invoice** automatically — PDFs, scanned images, digital invoices — extracting structured data with an AI vision model (Claude, OpenAI or any OpenAI-compatible endpoint) and processing them through a complete pipeline from ingestion to export.
 
 ## ✨ Features
 
-- **🤖 AI-Powered Extraction** — Uses Claude Vision API to extract invoice data from any layout without training
+### 🆕 New
+- **🖥️ Review Screen** — `/review`: the document beside editable fields, low-confidence highlighting, hold reasons, processing log, approve and reject
+- **🛡️ Risk Checks** — Same file, same invoice number, similar invoice, changed bank details, unusual amount and wrong totals hold the invoice until a named person clears it ([details](docs/RISK_CHECKS.md))
+- **📉 Operations Dashboard** — Touchless rate, exception rate, hold reasons, time to approval, AI tokens and estimated cost ([formulas](docs/DASHBOARD.md))
+- **🔎 Exception Agent** — On a held invoice, press **Investigate** to get why it is held, the evidence, a proposed fix and a confidence. It only reads ([details](docs/AGENT.md)). Tested with a fake model; not yet run with a real one
+- **🎯 Accuracy Report** — Precision and recall on 22 synthetic invoices in four languages ([results](docs/ACCURACY.md))
+
+### Core
+- **🤖 AI Extraction** — Reads invoice layouts without training
 - **📎 Multi-Format Support** — PDF, JPG, PNG, TIFF, email attachments (.eml)
-- **📤 Multiple Ingestion Sources** — Manual upload via API, email monitoring (IMAP), folder watch
-- **🔑 API Key Authentication** — Per-client API keys with SHA-256 hashing and Redis rate limiting
-- **✅ Approval Workflow** — Token-based email approval with approve/reject links and audit trail; auto-approve below configurable threshold
-- **📋 PO / 3-Way Matching** — Match invoices against purchase orders via PO number or fuzzy vendor name; detect line-item discrepancies
-- **🏢 Vendor Master Matching** — Fuzzy-match extracted vendor names against a curated vendor master list with alias support (rapidfuzz, ≥80%)
-- **📅 Payment Due Date Tracking** — Parse payment terms (Net 30, 2/10 Net 30, etc.), track due dates, auto-detect overdue invoices, send reminders
-- **🎯 Webhook Reliability** — 5 retry attempts with exponential backoff, dead-letter queue on failure, admin email alert
-- **📊 Xero Integration** — OAuth PKCE flow, auto-push fully processed invoices to Xero
-- **📈 Spend Analytics** — Monthly spending trends, top vendors, currency breakdown via `/api/v1/invoices/stats`
-- **📊 Airtable Sync** — Push invoice data directly to Airtable tables
-- **📥 CSV/JSON Export** — Download processed data for accounting integration
-- **🐳 Docker Ready** — Full containerized deployment with Docker Compose
+- **📤 Ingestion** — Upload through the API, or email monitoring (IMAP)
+- **🔑 API Key Authentication** — Per-client keys, stored as SHA-256 hashes, with rate limiting when Redis is used
+- **✅ Approval Workflow** — Email approve/reject links with audit trail; auto-approve below a set amount
+- **📋 PO Matching** — Match against purchase orders and flag line differences (no goods receipts yet)
+- **🏢 Vendor Matching** — Fuzzy match against a vendor master list (rapidfuzz, 80% or more)
+- **📅 Due Date Tracking** — Payment terms, overdue invoices, reminders
+- **🎯 Webhooks** — Signed, with 5 retries and a dead-letter queue
+- **📊 Xero and Airtable Sync** — Optional, off unless configured
+- **📈 Spend Analytics** — Monthly spend, top vendors, currency breakdown
+- **📥 CSV/JSON Export**
+- **🐳 Docker Ready** — Docker Compose setup
 
 ## 💡 Why This Project
 
@@ -32,18 +39,18 @@ Finance teams waste thousands of hours manually keying invoice data into ERP sys
 ```mermaid
 flowchart LR
     subgraph Ingestion["📥 Ingestion"]
-        A1[Upload API] --> A2[Validate & Dedup]
+        A1[Upload API] --> A2[Validate]
         A3[Email Monitor] --> A2
     end
 
     subgraph Processing["⚙️ Processing Pipeline"]
-        B[Preprocess<br/>PDF→Images / OCR] --> C[AI Extraction<br/>Claude Vision]
+        B[Preprocess<br/>PDF→Images / OCR] --> C[AI Extraction<br/>Vision model]
         C --> D[Validation<br/>Math + Confidence + Dup]
         D --> E{Confidence<br/>≥ 0.85?}
         E -->|Yes| F[Save to DB<br/>extracted_data + line_items]
         E -->|No| G[Flag for Review]
         F --> H[Vendor Matching<br/>Fuzzy Match ≥80%]
-        H --> I[PO / 3-Way Matching<br/>Discrepancy Detection]
+        H --> I[PO Matching<br/>Discrepancy Detection]
         I --> J[Payment Terms<br/>Parsing + Due Date]
         J --> K[Approval Workflow<br/>Token-based Email]
     end
@@ -66,7 +73,7 @@ flowchart LR
 ### Prerequisites
 - Python 3.12+
 - Docker & Docker Compose (for containerized setup)
-- An Anthropic API key (for AI extraction)
+- An API key for a vision model (Anthropic, OpenAI or compatible)
 
 ### Local Development
 
@@ -162,6 +169,10 @@ curl https://your-app-name.railway.app/health
 | `POST` | `/api/v1/invoices/{id}/reprocess` | Re-run full processing pipeline |
 | `DELETE` | `/api/v1/invoices/{id}` | Delete invoice + stored file |
 | `GET` | `/api/v1/invoices/{id}/log` | Processing audit log |
+| `POST` | `/api/v1/invoices/{id}/investigate` | Ask the exception agent about a held invoice |
+| `POST` | `/api/v1/invoices/{id}/flags/{flag_id}/clear` | Clear a risk flag, with your name |
+| `POST` | `/api/v1/invoices/{id}/approve` | Approve |
+| `POST` | `/api/v1/invoices/{id}/reject` | Reject |
 
 ### Exports
 
@@ -417,7 +428,7 @@ invoice-processor/
 │   ├── services/               # Business logic
 │   │   ├── ingestion.py        # File validation, storage, dedup
 │   │   ├── preprocessor.py     # PDF→images, OCR fallback
-│   │   ├── extractor.py        # AI-powered extraction (Claude Vision with structured schema)
+│   │   ├── extractor.py        # AI-powered extraction (vision model with structured schema)
 │   │   ├── validator.py        # Cross-field math checks, confidence scoring, dup detection
 │   │   ├── exporter.py         # CSV/JSON generation
 │   │   ├── email_monitor.py    # IMAP inbox watching
@@ -425,6 +436,9 @@ invoice-processor/
 │   │   ├── po_matching.py      # PO matching + line item discrepancy detection
 │   │   ├── vendor_matching.py  # Fuzzy vendor name matching (rapidfuzz, ≥80%)
 │   │   ├── payment_terms.py    # Payment terms parsing (regex + LLM)
+│   │   ├── risk.py             # Risk checks and holds
+│   │   ├── dashboard.py        # Operations numbers and AI token records
+│   │   ├── agent.py            # Read-only exception agent
 │   │   ├── airtable_sync.py    # Push to Airtable tables
 │   │   ├── xero_sync.py        # Push invoices to Xero (async token mgmt + OAuth)
 │   │   └── xero_client.py      # xero-python SDK wrapper (sync, AccountingApi)
@@ -453,13 +467,13 @@ invoice-processor/
 
 The full 12-step pipeline runs asynchronously in Celery workers. Steps 6–12 are non-fatal — individual failures log warnings without failing the invoice.
 
-1. **Ingestion** — File validated for type and size, deduplicated by hash, stored, and database record created
+1. **Ingestion** — File validated for type and size, stored, and database record created
 2. **Preprocessing** — PDF converted to PNG images; Tesseract OCR used as fallback for unreadable documents
-3. **AI Extraction** — Claude Vision (or configured LLM) analyzes images with a structured extraction schema; returns ~30 header fields + line items + per-field confidence
+3. **AI Extraction** — The configured vision model analyzes images with a structured extraction schema; returns ~30 header fields + line items + per-field confidence
 4. **Validation** — Math cross-checks (subtotal + tax - discount ≈ grand_total), confidence scoring, duplicate detection
 5. **Save** — Extracted data, line items, and confidence scores written to PostgreSQL
 6. **Vendor Matching** — Fuzzy-match extracted vendor name against vendor master list (rapidfuzz, ≥80% threshold)
-7. **PO / 3-Way Matching** — Match invoice against purchase orders by PO number or vendor; flag line-item quantity and price discrepancies
+7. **PO Matching** — Match invoice against purchase orders by PO number or vendor; flag line-item quantity and price discrepancies
 8. **Payment Terms Parsing** — Parse "Net 30", "2/10 Net 30" via regex + LLM; set due_date and payment_status
 9. **Approval Workflow** — Generate approval token; send email with approve/reject links if above threshold (or if all invoices require approval)
 10. **Webhook Delivery** — Fire configured webhook via Celery task with retry (5 attempts, exponential backoff, dead-letter queue, admin email alert on permanent failure)
@@ -468,33 +482,16 @@ The full 12-step pipeline runs asynchronously in Celery workers. Steps 6–12 ar
 
 Invoices with overall confidence below 0.85 are set to `needs_review` status and queued for manual correction via the review endpoint.
 
-## 🛣️ Roadmap
+## 🛣️ Upcoming Features
 
-### Completed
-- [x] Core extraction pipeline (upload → AI → validation → storage)
-- [x] Multi-format support (PDF, images, TIFF, EML)
-- [x] REST API with full CRUD
-- [x] Async processing with Celery
-- [x] Airtable sync
-- [x] Email monitoring (IMAP)
-- [x] CSV/JSON export
-- [x] Docker deployment
-- [x] Authentication & API keys
-- [x] Xero integration (OAuth PKCE, auto-push)
-- [x] Approval workflow (email-based, token auth)
-- [x] PO / 3-way matching (discrepancy detection)
-- [x] Vendor master matching (fuzzy name matching)
-- [x] Payment due date tracking + reminders
-- [x] Webhook retry + dead-letter queue
-- [x] Spend analytics endpoint
-- [x] CI/CD pipeline (GitHub Actions)
+Planned, not built yet. Details in [docs/ROADMAP.md](docs/ROADMAP.md).
 
-### In Progress / Planned
-- [ ] S3 storage backend
-- [ ] QuickBooks integration
-- [ ] Multi-language invoice support
-- [ ] React dashboard frontend
-- [ ] Performance benchmark suite
+- [ ] **Apply the agent's fix** after a person approves it
+- [ ] **Supplier email drafts** written by the agent, sent by a person
+- [ ] **Account coding suggestions** learned from earlier confirmed invoices
+- [ ] **E-invoices** (UBL, CII, Factur-X), read without AI
+- [ ] **3-way matching** with goods receipts and tolerances
+- [ ] **Demo package** with fake data and screenshots
 
 ## 📄 License
 
