@@ -228,7 +228,7 @@ class LLMClient:
         last_error = None
         for attempt in range(self.max_retries):
             try:
-                return self._complete(messages, EXTRACTION_SYSTEM_PROMPT, 4096, self.timeout)
+                return self._complete(messages, EXTRACTION_SYSTEM_PROMPT, 16384, self.timeout)
             except json.JSONDecodeError:
                 raise
             except Exception as exc:

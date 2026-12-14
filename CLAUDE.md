@@ -79,4 +79,4 @@ python scripts/xero_auth_cli.py
 Remove each line when it is fixed. Tests pass despite these, because they do not cover them. Task list: `docs/CODEX_TASKS.md`; features: `docs/ROADMAP.md`.
 
 9. Duplicate detection is never called.
-11. Both 34-line invoices can get no usable answer (07 and 16 in the accuracy set); cause not checked.
+11. 34-line invoices got no usable answer, likely the 4096-token reply limit. Limit raised to 16384; not yet confirmed with the real model (`python scripts/evaluate.py --fresh`).
