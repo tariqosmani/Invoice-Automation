@@ -42,6 +42,7 @@ class LLMClient:
         self.provider = settings.llm_provider
         self.timeout = 120.0
         self.max_retries = 3
+        self.tokens_used = 0  # running total, read by scripts/evaluate.py
 
         if self.provider == "anthropic":
             self.api_key = settings.anthropic_api_key
@@ -126,6 +127,8 @@ class LLMClient:
         )
         resp.raise_for_status()
         data = resp.json()
+        usage = data.get("usage") or {}
+        self.tokens_used += usage.get("input_tokens", 0) + usage.get("output_tokens", 0)
 
         # Extract text content from response
         text_blocks = [b["text"] for b in data.get("content", []) if b.get("type") == "text"]
@@ -165,6 +168,7 @@ class LLMClient:
         else:
             # Standard JSON response
             data = resp.json()
+            self.tokens_used += (data.get("usage") or {}).get("total_tokens", 0)
             content = data["choices"][0]["message"]["content"]
 
         return self._parse_response(content)

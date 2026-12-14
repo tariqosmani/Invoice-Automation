@@ -79,3 +79,5 @@ python scripts/xero_auth_cli.py
 Remove each line when it is fixed. Tests pass despite these, because they do not cover them. Task list: `docs/CODEX_TASKS.md`; features: `docs/ROADMAP.md`.
 
 9. Duplicate detection is never called.
+10. The model often puts a line's pre-tax amount in `gross_amount` and leaves `net_amount` empty (see `docs/ACCURACY.md`).
+11. One 34-line French invoice got no usable answer in the accuracy run; cause not checked.

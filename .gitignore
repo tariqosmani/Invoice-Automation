@@ -62,6 +62,8 @@ temp/
 *.png
 *.jpg
 *.jpeg
+# Synthetic invoices for the accuracy report
+!tests/eval/invoices/*
 
 # PowerShell helper
 start_email_processor.ps1
