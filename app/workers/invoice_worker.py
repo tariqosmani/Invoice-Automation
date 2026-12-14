@@ -39,17 +39,14 @@ celery_app.conf.update(
         "check-email": {
             "task": "check_email",
             "schedule": 300.0,  # Every 5 minutes
-            "options": {"queue": "monitoring"},
         },
         "cleanup-temp": {
             "task": "cleanup_temp",
             "schedule": 3600.0,  # Every hour
-            "options": {"queue": "maintenance"},
         },
         "check-payment-due-dates": {
             "task": "check_payment_due_dates",
             "schedule": 86400.0,  # Every 24 hours
-            "options": {"queue": "maintenance"},
         },
     },
 )
@@ -91,7 +88,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 f"Converting {invoice.file_type} ({len(file_bytes)} bytes)",
             )
 
-            images = convert_to_images(file_bytes, invoice.file_type)
+            images = await asyncio.to_thread(convert_to_images, file_bytes, invoice.file_type)
             await _log_step(
                 session,
                 invoice_id,
@@ -108,7 +105,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
         from app.services.extractor import InvalidExtractionError, extract_invoice_data
 
         try:
-            extraction = extract_invoice_data(images)
+            extraction = await asyncio.to_thread(extract_invoice_data, images)
             await _log_step(
                 session,
                 invoice_id,
@@ -293,11 +290,14 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             f"Completed in {time.time() - step_start:.1f}s",
         )
 
-        # ── Step 10: Webhook notification (async Celery task with retry) ──
+        # ── Step 10: Webhook notification ──
         try:
-            deliver_webhook_task.delay(invoice_id)
+            if settings.run_pipeline_inline:
+                await _deliver_webhook_inline(invoice_id)
+            else:
+                deliver_webhook_task.delay(invoice_id)
         except Exception as exc:
-            logger.warning("Webhook enqueue failed (non-fatal): %s", exc)
+            logger.warning("Webhook dispatch failed (non-fatal): %s", exc)
 
         # ── Step 11: Airtable sync ──
         if settings.airtable_sync_enabled:
@@ -503,6 +503,7 @@ async def _record_webhook_delivery(
     invoice_id: str,
     webhook_url: str,
     event_type: str,
+    organization_id: uuid.UUID | None,
     attempt_number: int,
     status: str,
     response_code: int | None = None,
@@ -516,7 +517,7 @@ async def _record_webhook_delivery(
     async with async_session_factory() as session:
         delivery = WebhookDelivery(
             invoice_id=uuid.UUID(invoice_id),
-            organization_id=None,
+            organization_id=organization_id,
             webhook_url=webhook_url,
             event_type=event_type,
             attempt_number=attempt_number,
@@ -585,155 +586,117 @@ async def _send_admin_dead_letter_alert(invoice_id: str, webhook_url: str, error
         logger.warning("Failed to send dead-letter alert email: %s", exc)
 
 
+WEBHOOK_MAX_RETRIES = 5
+
+
+async def _deliver_webhook_attempt(
+    invoice_id: str, attempt: int, is_last_attempt: bool
+) -> dict | None:
+    import httpx
+
+    from app.database import async_session_factory
+    from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
+
+    webhook_url = None
+    organization_id = None
+    event = "invoice.processed"
+    try:
+        async with async_session_factory() as session:
+            invoice = await _load_invoice_with_extraction(session, invoice_id)
+            organization_id = invoice.organization_id or DEFAULT_ORGANIZATION_ID
+            org = await session.get(Organization, organization_id)
+            if not org or not org.webhook_url:
+                return None
+            webhook_url = org.webhook_url
+            ed = invoice.extracted_data
+            event = "invoice.needs_review" if invoice.needs_review else "invoice.processed"
+            payload = {
+                "event": event,
+                "invoice_id": invoice_id,
+                "confidence": invoice.confidence_score,
+                "needs_review": invoice.needs_review,
+                "extracted": {
+                    "invoice_number": ed.invoice_number if ed else None,
+                    "vendor_name": ed.vendor_name if ed else None,
+                    "grand_total": str(ed.grand_total) if ed and ed.grand_total is not None else "",
+                    "currency": ed.currency if ed else None,
+                    "line_items_count": len(invoice.line_items),
+                },
+                "timestamp": datetime.utcnow().isoformat(),
+            }
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(webhook_url, json=payload)
+            resp.raise_for_status()
+
+        await _record_webhook_delivery(
+            invoice_id=invoice_id,
+            organization_id=organization_id,
+            webhook_url=webhook_url,
+            event_type=event,
+            attempt_number=attempt,
+            status="delivered",
+            response_code=resp.status_code,
+            response_body=resp.text[:2000],
+        )
+    except Exception as exc:
+        error = str(exc)[:500]
+        try:
+            await _record_webhook_delivery(
+                invoice_id=invoice_id,
+                organization_id=organization_id,
+                webhook_url=webhook_url or "unknown",
+                event_type=event,
+                attempt_number=attempt,
+                status="dead_letter" if is_last_attempt else "failed",
+                error_message=error,
+            )
+        except Exception as log_exc:
+            logger.warning("Failed to record webhook delivery attempt: %s", log_exc)
+        if is_last_attempt:
+            await _send_admin_dead_letter_alert(invoice_id, webhook_url or "unknown", error)
+        logger.warning("Webhook attempt %d failed for invoice %s: %s", attempt, invoice_id, error)
+        raise
+
+    logger.info("Webhook delivered for invoice %s (attempt %d)", invoice_id, attempt)
+    return {"status": "delivered", "attempt": attempt}
+
+
+async def _deliver_webhook_inline(invoice_id: str) -> dict | None:
+    for attempt in range(1, WEBHOOK_MAX_RETRIES + 2):
+        is_last_attempt = attempt > WEBHOOK_MAX_RETRIES
+        try:
+            return await _deliver_webhook_attempt(invoice_id, attempt, is_last_attempt)
+        except Exception:
+            if is_last_attempt:
+                raise
+            await asyncio.sleep(2 ** (attempt - 1))
+
+
 @celery_app.task(
     bind=True,
     name="deliver_webhook",
     autoretry_for=(Exception,),
-    max_retries=5,
+    max_retries=WEBHOOK_MAX_RETRIES,
     retry_backoff=True,
     retry_backoff_max=300,
     acks_late=True,
 )
 def deliver_webhook_task(self, invoice_id: str) -> dict | None:
-    """Deliver webhook notification with retry and dead-letter tracking.
-
-    Retries on any exception with exponential backoff (max 5 min).
-    After exhausting retries, the delivery is marked as dead_letter
-    and an admin alert email is sent.
-    """
-    attempt = self.request.retries + 1
-    is_last_attempt = self.request.retries >= self.max_retries
-    logger.info(
-        "Webhook delivery attempt %d/%d for invoice %s",
-        attempt,
-        self.max_retries + 1,
-        invoice_id,
+    """Deliver a webhook using the same attempt logic as inline processing."""
+    return asyncio.run(
+        _deliver_webhook_attempt(
+            invoice_id, self.request.retries + 1, self.request.retries >= self.max_retries
+        )
     )
 
-    webhook_url: str | None = None
 
-    try:
-        from app.database import async_session_factory
-        from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
-
-        async def _fetch_webhook_url() -> str | None:
-            async with async_session_factory() as s:
-                org_id = await s.scalar(
-                    select(Invoice.organization_id).where(Invoice.id == uuid.UUID(invoice_id))
-                )
-                org = await s.get(Organization, org_id or DEFAULT_ORGANIZATION_ID)
-                return org.webhook_url if org else None
-
-        webhook_url = asyncio.run(_fetch_webhook_url())
-        if not webhook_url:
-            logger.info("No webhook configured for invoice %s, skipping", invoice_id)
-            return None
-
-        import httpx
-
-        async def _build_and_send():
-            from sqlalchemy.orm import selectinload
-
-            from app.models.invoice import Invoice
-
-            async with async_session_factory() as session:
-                result = await session.execute(
-                    select(Invoice)
-                    .options(
-                        selectinload(Invoice.extracted_data),
-                        selectinload(Invoice.line_items),
-                    )
-                    .where(Invoice.id == uuid.UUID(invoice_id))
-                )
-                invoice = result.scalar_one_or_none()
-                if not invoice:
-                    raise ValueError(f"Invoice {invoice_id} not found")
-
-                ed = invoice.extracted_data
-                items = invoice.line_items or []
-
-                event = "invoice.needs_review" if invoice.needs_review else "invoice.processed"
-                payload = {
-                    "event": event,
-                    "invoice_id": invoice_id,
-                    "confidence": invoice.confidence_score,
-                    "needs_review": invoice.needs_review,
-                    "extracted": {
-                        "invoice_number": ed.invoice_number if ed else None,
-                        "vendor_name": ed.vendor_name if ed else None,
-                        "grand_total": str(ed.grand_total) if ed and ed.grand_total else "",
-                        "currency": ed.currency if ed else None,
-                        "line_items_count": len(items),
-                    },
-                    "timestamp": datetime.utcnow().isoformat(),
-                }
-
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(webhook_url, json=payload)
-                    resp.raise_for_status()
-                    return resp
-
-        resp = asyncio.run(_build_and_send())
-
-        asyncio.run(
-            _record_webhook_delivery(
-                invoice_id=invoice_id,
-                webhook_url=webhook_url,
-                event_type="invoice.processed",
-                attempt_number=attempt,
-                status="delivered",
-                response_code=resp.status_code,
-                response_body=resp.text[:2000],
-            )
-        )
-
-        logger.info("Webhook delivered for invoice %s (attempt %d)", invoice_id, attempt)
-        return {"status": "delivered", "attempt": attempt}
-
-    except Exception as exc:
-        error_msg = str(exc)[:500]
-
-        try:
-            asyncio.run(
-                _record_webhook_delivery(
-                    invoice_id=invoice_id,
-                    webhook_url=webhook_url or "unknown",
-                    event_type="invoice.processed",
-                    attempt_number=attempt,
-                    status="dead_letter" if is_last_attempt else "failed",
-                    response_code=None,
-                    error_message=error_msg,
-                )
-            )
-        except Exception as log_exc:
-            logger.warning("Failed to record webhook delivery attempt: %s", log_exc)
-
-        if is_last_attempt:
-            logger.error(
-                "Webhook dead-letter for invoice %s after %d attempts: %s",
-                invoice_id,
-                attempt,
-                error_msg,
-            )
-            try:
-                asyncio.run(
-                    _send_admin_dead_letter_alert(
-                        invoice_id,
-                        webhook_url or "unknown",
-                        error_msg,
-                    )
-                )
-            except Exception as alert_exc:
-                logger.warning("Failed to send dead-letter alert: %s", alert_exc)
-        else:
-            logger.warning(
-                "Webhook attempt %d failed for invoice %s, will retry: %s",
-                attempt,
-                invoice_id,
-                error_msg,
-            )
-
-        raise
+async def dispatch_invoice(invoice_id: str) -> dict | None:
+    """Run or enqueue an invoice after its database transaction is committed."""
+    if settings.run_pipeline_inline:
+        return await _run_pipeline(invoice_id)
+    process_invoice_task.delay(invoice_id)
+    return None
 
 
 # ─── Celery Tasks ─────────────────────────────────────────────────

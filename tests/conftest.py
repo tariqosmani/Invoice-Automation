@@ -173,7 +173,7 @@ async def client(db_session) -> AsyncGenerator[AsyncClient, None]:
 
     Mocks the Celery task to avoid needing Redis during tests.
     """
-    with patch("app.routers.invoices.process_invoice_task.delay") as mock_task:
+    with patch("app.workers.invoice_worker.process_invoice_task.delay") as mock_task:
         mock_task.return_value = None
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as ac:

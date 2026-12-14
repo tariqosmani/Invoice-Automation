@@ -73,6 +73,8 @@ async def create_invoice_record(
     content: bytes,
     source: InvoiceSource = InvoiceSource.upload,
     organization_id: Optional[uuid.UUID] = None,
+    *,
+    attachment_key: str | None = None,
 ) -> Invoice:
     """Validate, store, and create a database record for an invoice."""
     # Validate
@@ -81,9 +83,13 @@ async def create_invoice_record(
         organization_id = (await ensure_default_organization(db)).id
 
     # Generate storage path
-    file_id = uuid.uuid4().hex[:12]
+    file_id = attachment_key or uuid.uuid4().hex[:12]
     content_hash = hashlib.sha256(content).hexdigest()[:16]
     storage_path = f"invoices/{file_id}_{content_hash}.{ext}"
+    if attachment_key:
+        previous = await db.scalar(select(Invoice).where(Invoice.file_path == storage_path))
+        if previous is not None:
+            return previous
 
     # Store file
     storage.save(storage_path, content)

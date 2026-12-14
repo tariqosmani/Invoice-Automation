@@ -1,0 +1,88 @@
+import hashlib
+from io import BytesIO
+from unittest.mock import Mock
+
+from httpx import AsyncClient, Response
+from PIL import Image
+
+from app.config import settings
+from app.core import redis
+from app.core.auth import get_api_key
+from app.core.llm_client import llm_client
+from app.main import app
+from app.models.api_key import ApiKey
+from app.models.organization import DEFAULT_ORGANIZATION_ID, Organization
+from app.workers import invoice_worker
+
+
+async def test_upload_batch_and_reprocess_run_with_no_redis(client, db_session, monkeypatch):
+    monkeypatch.setattr(settings, "run_pipeline_inline", True)
+    monkeypatch.setattr(settings, "approval_threshold", 1000)
+    key = "test-inline-key"
+    monkeypatch.delitem(app.dependency_overrides, get_api_key)
+    redis_lookup = Mock(side_effect=AssertionError("Inline mode reached Redis"))
+    monkeypatch.setattr(redis, "get_redis", redis_lookup)
+    for task in (invoice_worker.process_invoice_task, invoice_worker.deliver_webhook_task):
+        monkeypatch.setattr(
+            task, "delay", Mock(side_effect=AssertionError("Inline mode queued work"))
+        )
+    monkeypatch.setattr(
+        llm_client,
+        "extract",
+        Mock(
+            return_value={
+                "invoice_number": "INL-1",
+                "vendor_name": "Supplier",
+                "grand_total": 10,
+                "line_items": [],
+            }
+        ),
+    )
+    db_session.add_all(
+        [
+            ApiKey(key_hash=hashlib.sha256(key.encode()).hexdigest(), client_name="Inline fixture"),
+            Organization(
+                id=DEFAULT_ORGANIZATION_ID, name="Default", webhook_url="https://hooks.invalid/test"
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    deliveries = []
+    original_post = AsyncClient.post
+
+    async def fake_post(self, url, *args, **kwargs):
+        if url == "https://hooks.invalid/test":
+            deliveries.append(kwargs["json"])
+            status = 503 if len(deliveries) == 1 else 200
+            return Response(status, request=self.build_request("POST", url))
+        return await original_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncClient, "post", fake_post)
+    client.headers["X-API-Key"] = key
+    image = BytesIO()
+    Image.new("RGB", (16, 16)).save(image, format="PNG")
+    upload = ("inline.png", image.getvalue(), "image/png")
+
+    single = await client.post("/api/v1/invoices/upload", files={"file": upload})
+    assert single.status_code == 201
+    invoice = single.json()
+    assert invoice["status"] == "done"
+    batch = await client.post("/api/v1/invoices/upload/batch", files=[("files", upload)] * 2)
+    assert batch.status_code == 201
+    assert [item["status"] for item in batch.json()] == ["done", "done"]
+    repeat = await client.post(f"/api/v1/invoices/{invoice['id']}/reprocess")
+    assert repeat.json()["status"] == "done"
+    delivery_log = await client.get("/api/v1/settings/webhook/deliveries")
+    statuses = [row["status"] for row in delivery_log.json()]
+    assert statuses.count("delivered") == 4
+    assert statuses.count("failed") == 1
+    assert len(deliveries) == 5
+    redis_lookup.assert_not_called()
+
+
+def test_beat_defaults_to_worker_queue():
+    celery = invoice_worker.celery_app
+    for schedule in celery.conf.beat_schedule.values():
+        queue = schedule.get("options", {}).get("queue", celery.conf.task_default_queue)
+        assert queue == celery.conf.task_default_queue

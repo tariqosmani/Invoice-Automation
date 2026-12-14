@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import email
+import hashlib
 import imaplib
 import logging
 from email.header import decode_header
 from typing import Optional
 
+from sqlalchemy import select
+
 from app.config import settings
-from app.models.invoice import InvoiceSource
+from app.models.invoice import InvoiceSource, InvoiceStatus
+from app.models.processing_log import ProcessingLog
 
 logger = logging.getLogger(__name__)
 
@@ -65,83 +69,96 @@ async def check_email_inbox() -> int:
     processed = 0
 
     try:
-        # Connect to IMAP
-        mail = imaplib.IMAP4_SSL(settings.email_host, settings.email_port)
-        mail.login(settings.email_username, settings.email_password or "")
-        mail.select("INBOX")
+        with imaplib.IMAP4_SSL(settings.email_host, settings.email_port) as mail:
+            mail.login(settings.email_username, settings.email_password or "")
+            status, _ = mail.select("INBOX")
+            if status != "OK":
+                return 0
+            status, messages = mail.uid("SEARCH", None, "UNSEEN")
+            if status != "OK" or not messages or not messages[0]:
+                return 0
 
-        # Search for unseen emails
-        status, messages = mail.search(None, "UNSEEN")
-        if status != "OK":
-            return 0
-
-        email_ids = messages[0].split() if messages[0] else []
-        logger.info("Found %d unseen email(s)", len(email_ids))
-
-        for eid in email_ids:
-            try:
-                status, msg_data = mail.fetch(eid, "(RFC822)")
-                if status != "OK":
-                    continue
-
-                raw_email = msg_data[0][1]
-                msg = email.message_from_bytes(raw_email)
-
-                subject = decode_mime_header(msg.get("Subject", ""))
-                sender = decode_mime_header(msg.get("From", ""))
-
-                logger.info("Processing email: %s from %s", subject, sender)
-
-                # Extract attachments
-                for part in msg.walk():
-                    ext = is_invoice_attachment(part)
-                    if not ext:
+            for uid in messages[0].split():
+                try:
+                    status, parts = mail.uid("FETCH", uid, "(BODY.PEEK[])")
+                    if status != "OK":
                         continue
-
-                    # Get filename
-                    filename = part.get_filename()
-                    if not filename:
-                        filename = f"invoice_{eid.decode()}.{ext}"
-
-                    # Decode filename if needed
-                    filename = decode_mime_header(filename)
-
-                    # Save attachment to temp file
-                    attachment_data = part.get_payload(decode=True)
-                    if not attachment_data:
+                    message = next(
+                        (
+                            part[1]
+                            for part in parts
+                            if isinstance(part, tuple) and isinstance(part[1], bytes)
+                        ),
+                        None,
+                    )
+                    if message is None:
                         continue
+                    processed += await _process_email_attachments(message, uid)
+                    status, _ = mail.uid("STORE", uid, "+FLAGS.SILENT", r"(\Seen)")
+                    if status != "OK":
+                        logger.warning("Could not mark email UID %s as read", uid)
+                except Exception:
+                    logger.exception("Failed to process email UID %s", uid)
+    except Exception:
+        logger.exception("Email monitoring failed")
 
-                    # Process the invoice
-                    from app.database import async_session_factory
-                    from app.services.ingestion import create_invoice_record
+    return processed
 
-                    async with async_session_factory() as session:
-                        invoice = await create_invoice_record(
-                            db=session,
-                            filename=filename,
-                            content=attachment_data,
-                            source=InvoiceSource.email,
-                        )
 
-                        # Queue for processing
-                        from app.workers.invoice_worker import process_invoice_task
+async def _process_email_attachments(message: bytes, uid: bytes) -> int:
+    from app.database import async_session_factory
+    from app.services.ingestion import create_invoice_record
+    from app.workers.invoice_worker import dispatch_invoice
 
-                        process_invoice_task.delay(str(invoice.id))
-                        processed += 1
+    message_hash = hashlib.sha256(message).hexdigest()
+    parsed = email.message_from_bytes(message)
+    processed = 0
 
-                        logger.info(
-                            "Queued invoice %s from email: %s",
-                            invoice.id,
-                            filename,
-                        )
+    for index, part in enumerate(parsed.walk()):
+        extension = is_invoice_attachment(part)
+        if not extension:
+            continue
+        filename = decode_mime_header(part.get_filename() or f"invoice_{uid.decode()}.{extension}")
+        content = part.get_payload(decode=True)
+        if not content:
+            raise ValueError(f"Empty invoice attachment: {filename}")
 
-            except Exception as exc:
-                logger.exception("Failed to process email %s: %s", eid, exc)
+        async with async_session_factory() as session:
+            invoice = await create_invoice_record(
+                db=session,
+                filename=filename,
+                content=content,
+                source=InvoiceSource.email,
+                attachment_key=f"{message_hash}_{index}",
+            )
+            invoice_id = invoice.id
+            dispatched = await session.scalar(
+                select(ProcessingLog.id)
+                .where(
+                    ProcessingLog.invoice_id == invoice_id,
+                    ProcessingLog.step == "email_dispatch",
+                    ProcessingLog.status == "success",
+                )
+                .limit(1)
+            )
+            await session.commit()
+        if dispatched is not None:
+            continue
 
-        mail.close()
-        mail.logout()
+        result = await dispatch_invoice(str(invoice_id))
+        if result is not None and result["status"] == InvoiceStatus.failed:
+            raise RuntimeError(f"Processing failed for invoice {invoice_id}")
 
-    except Exception as exc:
-        logger.exception("Email monitoring failed: %s", exc)
+        async with async_session_factory() as session:
+            session.add(
+                ProcessingLog(
+                    invoice_id=invoice_id,
+                    step="email_dispatch",
+                    status="success",
+                    message="Email attachment dispatched",
+                )
+            )
+            await session.commit()
+        processed += 1
 
     return processed

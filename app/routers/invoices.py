@@ -30,7 +30,7 @@ from app.schemas import (
     UploadResponse,
 )
 from app.services.ingestion import create_invoice_record
-from app.workers.invoice_worker import process_invoice_task
+from app.workers.invoice_worker import dispatch_invoice
 
 logger = logging.getLogger(__name__)
 
@@ -55,13 +55,16 @@ async def upload_invoice(
         source=InvoiceSource.upload,
     )
 
-    # Queue async processing
-    process_invoice_task.delay(str(invoice.id))
+    await db.commit()
+    result = await dispatch_invoice(str(invoice.id))
 
     return UploadResponse(
         id=invoice.id,
         filename=invoice.original_filename,
-        status=invoice.status.value,
+        status=result["status"] if result is not None else invoice.status.value,
+        message="Invoice processed."
+        if result is not None
+        else "Invoice uploaded and queued for processing.",
     )
 
 
@@ -80,12 +83,16 @@ async def upload_invoices_batch(
             content=content,
             source=InvoiceSource.upload,
         )
-        process_invoice_task.delay(str(invoice.id))
+        await db.commit()
+        result = await dispatch_invoice(str(invoice.id))
         responses.append(
             UploadResponse(
                 id=invoice.id,
                 filename=invoice.original_filename,
-                status=invoice.status.value,
+                status=result["status"] if result is not None else invoice.status.value,
+                message="Invoice processed."
+                if result is not None
+                else "Invoice uploaded and queued for processing.",
             )
         )
     return responses
@@ -515,8 +522,14 @@ async def reprocess_invoice(
         )
     )
 
-    # Queue async processing
-    process_invoice_task.delay(str(invoice_id))
+    await db.commit()
+    result = await dispatch_invoice(str(invoice_id))
+    if result is not None:
+        return {
+            "message": "Reprocessing finished",
+            "invoice_id": str(invoice_id),
+            "status": result["status"],
+        }
 
     return {"message": "Reprocessing queued", "invoice_id": str(invoice_id)}
 
