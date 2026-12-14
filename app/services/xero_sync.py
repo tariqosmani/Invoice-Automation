@@ -75,7 +75,15 @@ def build_authorization_url(state: str, code_challenge: str) -> str:
         "code_challenge_method": "S256",
         "code_challenge": code_challenge,
     }
-    query = "&".join(f"{k}={quote(v, safe='')}" for k, v in params.items())
+    # URL encode each parameter properly - ensure values are strings
+    encoded_params = []
+    for key, value in params.items():
+        # Convert to string and URL encode
+        encoded_key = quote(str(key))
+        encoded_value = quote(str(value))
+        encoded_params.append(f"{encoded_key}={encoded_value}")
+
+    query = "&".join(encoded_params)
     return f"{XERO_CONNECT_BASE}?{query}"
 
 

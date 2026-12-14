@@ -26,12 +26,19 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        extra="allow",
     )
 
     # App
     app_name: str = "InvoiceProcessor"
     debug: bool = False
     secret_key: str = ""
+
+    # Run the pipeline synchronously in-process (no Redis/Celery worker needed)
+    run_pipeline_inline: bool = False
+
+    # Client API key (raw key shown once at creation — only SHA-256 hash stored in DB)
+    client_api_key: str = ""
 
     def validate_security(self) -> None:
         """Reject placeholder security settings outside an explicit debug environment."""
