@@ -87,3 +87,17 @@ async def test_review_page_is_served_and_never_builds_html_from_data(client):
     assert script.status_code == 200
     source = Path("app/static/review.js").read_text(encoding="utf-8")
     assert not any(bad in source for bad in ("innerHTML", "insertAdjacentHTML", "document.write"))
+
+
+@pytest.mark.asyncio
+async def test_empty_invoice_cannot_be_marked_reviewed(client, db_session):
+    invoice = await _invoice(db_session, InvoiceStatus.failed)
+    url = f"/api/v1/invoices/{invoice.id}/review"
+
+    assert (await client.patch(url, json={"corrections": []})).status_code == 422
+
+    filled = [
+        {"field_name": "vendor_name", "corrected_value": "Test Supplier"},
+        {"field_name": "grand_total", "corrected_value": "100.00"},
+    ]
+    assert (await client.patch(url, json={"corrections": filled})).json()["status"] == "done"

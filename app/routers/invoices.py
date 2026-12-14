@@ -557,6 +557,10 @@ async def review_invoice(
         if correction.field_name == "due_date":
             invoice.due_date = value
 
+    if ed is None or not ed.vendor_name or ed.grand_total is None:
+        # The raised error rolls back the corrections above.
+        raise HTTPException(422, "Fill in at least vendor name and grand total first")
+
     corrections_applied = len(request.corrections)
 
     # Mark as done
