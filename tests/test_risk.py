@@ -264,3 +264,24 @@ async def test_deleting_an_invoice_removes_its_flags(client, db_session):
     invoice, _ = await _flagged(db_session)
     assert (await client.delete(f"/api/v1/invoices/{invoice.id}")).status_code == 200
     assert await db_session.scalar(select(RiskFlag)) is None
+
+
+@pytest.mark.parametrize("status", [InvoiceStatus.needs_review, InvoiceStatus.failed])
+async def test_email_link_cannot_approve_an_invoice_waiting_for_review(db_session, status):
+    invoice = await _invoice(db_session, status=status, invoice_number="1")
+    token = ApprovalToken(
+        invoice_id=invoice.id,
+        token="r" * 20,
+        approver_email="a@example.test",
+        expires_at=datetime.utcnow() + timedelta(days=1),
+    )
+    db_session.add(token)
+    await db_session.commit()
+
+    refused = await redeem_approval_token(db_session, token.token, "approved")
+    assert refused == {"success": False, "error": "Review the invoice before approving it"}
+
+    # The link is not used up: it works once the review is done.
+    invoice.status = InvoiceStatus.done
+    await db_session.commit()
+    assert (await redeem_approval_token(db_session, token.token, "approved"))["success"]

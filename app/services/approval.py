@@ -141,7 +141,7 @@ async def redeem_approval_token(
     Returns dict with invoice_id, action, and success status.
     """
     from app.models.approval_token import ApprovalToken
-    from app.models.invoice import ApprovalStatus, Invoice
+    from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
     from app.models.processing_log import ProcessingLog
     from app.services.risk import open_flags
 
@@ -160,6 +160,10 @@ async def redeem_approval_token(
     if action == "approved" and await open_flags(db, token.invoice_id):
         return {"success": False, "error": "This invoice has open risk flags"}
 
+    invoice = await db.get(Invoice, token.invoice_id)
+    if action == "approved" and invoice and invoice.status != InvoiceStatus.done:
+        return {"success": False, "error": "Review the invoice before approving it"}
+
     # A conditional write prevents simultaneous submissions from both redeeming the token.
     consumed = await db.scalar(
         update(ApprovalToken)
@@ -171,8 +175,6 @@ async def redeem_approval_token(
         return {"success": False, "error": "Approval token has already been used"}
 
     # Update invoice approval_status
-    inv_result = await db.execute(select(Invoice).where(Invoice.id == token.invoice_id))
-    invoice = inv_result.scalar_one_or_none()
     if invoice:
         if action == "approved":
             invoice.approval_status = ApprovalStatus.approved

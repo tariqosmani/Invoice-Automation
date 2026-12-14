@@ -14,6 +14,7 @@ Code: `app/services/risk.py`.
 
 An open flag sets `needs_review` and blocks auto-approval, approval (screen and email link) and the Xero push.
 Rejecting stays possible.
+An email link also cannot approve any invoice that is not `done`, flagged or not.
 
 ## Clearing
 
