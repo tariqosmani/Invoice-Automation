@@ -105,9 +105,9 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             raise
 
         # ── Step 3: AI Extraction ──
-        try:
-            from app.services.extractor import extract_invoice_data
+        from app.services.extractor import InvalidExtractionError, extract_invoice_data
 
+        try:
             extraction = extract_invoice_data(images)
             await _log_step(
                 session,
@@ -116,6 +116,18 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
                 "success",
                 f"Extracted {len(extraction.get('line_items', []))} line items",
             )
+        except InvalidExtractionError as exc:
+            invoice.status = InvoiceStatus.needs_review
+            invoice.needs_review = True
+            invoice.error_message = str(exc)
+            invoice.confidence_score = 0.0
+            await _log_step(session, invoice_id, "extraction", "needs_review", str(exc))
+            return {
+                "status": "needs_review",
+                "confidence": 0.0,
+                "needs_review": True,
+                "errors": [str(exc)],
+            }
         except Exception as exc:
             await session.rollback()
             await _log_step(session, invoice_id, "extraction", "failed", str(exc))
@@ -186,17 +198,19 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             from app.services.payment_terms import parse_payment_terms
 
             ed = invoice.extracted_data
+            invoice.due_date = ed.due_date if ed else None
             if ed and ed.payment_terms:
-                parsed = parse_payment_terms(ed.payment_terms, ed.issue_date or date.today())
-                if parsed.get("due_date"):
-                    invoice.due_date = date.fromisoformat(parsed["due_date"])
+                if invoice.due_date is None:
+                    parsed = parse_payment_terms(ed.payment_terms, ed.issue_date or date.today())
+                    if parsed.get("due_date"):
+                        invoice.due_date = date.fromisoformat(parsed["due_date"])
                 invoice.payment_status = "unpaid"
                 await _log_step(
                     session,
                     invoice_id,
                     "payment_terms",
                     "success",
-                    f"Parsed: due_date={parsed.get('due_date')}",
+                    f"Due date: {invoice.due_date}",
                 )
         except Exception as exc:
             await session.rollback()
@@ -263,6 +277,7 @@ async def _process_invoice(invoice_id: str, invoice: Invoice, session: AsyncSess
             )
         invoice.confidence_score = validation["overall_confidence"]
         invoice.needs_review = invoice.status == InvoiceStatus.needs_review
+        invoice.error_message = None
         invoice.processed_at = datetime.utcnow()
 
         result["confidence"] = validation["overall_confidence"]

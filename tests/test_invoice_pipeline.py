@@ -19,6 +19,7 @@ from app.models.po_match import POMatch
 from app.models.processing_log import ProcessingLog
 from app.models.purchase_order import PurchaseOrder
 from app.services import airtable_sync, approval, vendor_matching, xero_sync
+from app.services.extractor import EXTRACTION_SCHEMA
 from app.workers import invoice_worker
 
 
@@ -59,7 +60,7 @@ async def pipeline_invoice(monkeypatch):
 async def test_pipeline_persists_invoice_results(pipeline_invoice):
     invoice_id, content, model = pipeline_invoice
     result = await invoice_worker._run_pipeline(str(invoice_id))
-    model.assert_called_once_with([content])
+    model.assert_called_once_with([content], schema=EXTRACTION_SCHEMA)
     assert result["status"] == "done", result
 
     async with async_session_factory() as session:
@@ -87,6 +88,20 @@ async def test_pipeline_syncs_final_status_to_airtable(pipeline_invoice, monkeyp
     assert payload["status"] == result["status"] == "done"
     assert payload["confidence_score"] == result["confidence"]
     push.assert_not_awaited()
+
+
+async def test_pipeline_holds_invoice_after_two_invalid_model_replies(pipeline_invoice):
+    invoice_id, _, model = pipeline_invoice
+    model.return_value = {"vendor": {"name": "Nested, unsupported output"}}
+
+    result = await invoice_worker._run_pipeline(str(invoice_id))
+
+    assert model.call_count == 2
+    assert result["status"] == "needs_review"
+    async with async_session_factory() as session:
+        saved = await session.get(Invoice, invoice_id)
+        assert saved.status == InvoiceStatus.needs_review
+        assert saved.needs_review
 
 
 async def test_reprocessing_reuses_po_match_and_approval(pipeline_invoice, monkeypatch):

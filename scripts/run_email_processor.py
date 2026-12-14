@@ -159,9 +159,23 @@ async def process_invoice_pipeline(invoice_id: str) -> dict:
             )
 
             # ── Step 2: AI Extraction ──
-            from app.services.extractor import extract_invoice_data
+            from app.services.extractor import InvalidExtractionError, extract_invoice_data
 
-            extraction = extract_invoice_data(images)
+            try:
+                extraction = extract_invoice_data(images)
+            except InvalidExtractionError as exc:
+                invoice.status = InvoiceStatus.needs_review
+                invoice.needs_review = True
+                invoice.error_message = str(exc)
+                invoice.confidence_score = 0.0
+                await _log_step(session, invoice_id, "extraction", "needs_review", str(exc))
+                await session.commit()
+                return {
+                    "status": "needs_review",
+                    "confidence": 0.0,
+                    "needs_review": True,
+                    "errors": [str(exc)],
+                }
             await _log_step(
                 session,
                 invoice_id,

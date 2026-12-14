@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import io
 import logging
-import os
-import tempfile
+from email import policy
+from email.parser import BytesParser
+from pathlib import PurePath
 
 logger = logging.getLogger(__name__)
 
@@ -24,18 +25,12 @@ def pdf_to_images(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
         import pdfplumber
         from PIL import Image
 
-        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-            tmp.write(pdf_bytes)
-            tmp_path = tmp.name
-
-        with pdfplumber.open(tmp_path) as pdf:
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             for page in pdf.pages:
                 img = page.to_image(resolution=dpi)
                 img_bytes = io.BytesIO()
                 img.save(img_bytes, format="PNG")
                 images.append(img_bytes.getvalue())
-
-        os.unlink(tmp_path)
 
         if images:
             return images
@@ -64,14 +59,14 @@ def pdf_to_images(pdf_bytes: bytes, dpi: int = 200) -> list[bytes]:
 
 
 def convert_to_images(file_bytes: bytes, file_type: str) -> list[bytes]:
-    """Convert an invoice file to one or more PNG images for LLM vision.
-
-    Supports PDF, JPEG, PNG, TIFF.
-    """
+    """Convert PDF, JPEG, PNG, TIFF, and email attachments to vision inputs."""
     from PIL import Image
 
     if file_type == "pdf":
         return pdf_to_images(file_bytes)
+
+    if file_type == "eml":
+        return _email_attachment_images(file_bytes)
 
     # Single image formats
     if file_type in ("jpg", "jpeg", "png"):
@@ -92,6 +87,28 @@ def convert_to_images(file_bytes: bytes, file_type: str) -> list[bytes]:
             return [file_bytes]
 
     return [file_bytes]
+
+
+def _email_attachment_images(content: bytes) -> list[bytes]:
+    message = BytesParser(policy=policy.default).parsebytes(content)
+    extensions = {
+        "application/pdf": "pdf",
+        "image/jpeg": "jpeg",
+        "image/png": "png",
+        "image/tiff": "tiff",
+    }
+    supported = {*extensions.values(), "jpg"}
+    images = []
+    for part in message.walk():
+        filename = part.get_filename()
+        if part.is_multipart() or (not filename and part.get_content_disposition() != "attachment"):
+            continue
+        attachment_type = extensions.get(part.get_content_type())
+        if attachment_type is None and part.get_content_type() == "application/octet-stream":
+            attachment_type = PurePath(filename or "").suffix.lower().lstrip(".")
+        if attachment_type in supported and (payload := part.get_payload(decode=True)):
+            images.extend(convert_to_images(payload, attachment_type))
+    return images
 
 
 def enhance_images(image_bytes_list: list[bytes]) -> list[bytes]:
