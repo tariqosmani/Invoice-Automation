@@ -503,9 +503,13 @@ invoice-processor/
 │   ├── workers/
 │   │   └── invoice_worker.py   # Celery: pipeline + beat schedule + webhook delivery
 │   └── migrations/             # Alembic (env.py, script.py.mako, versions/)
-├── tests/                      # Pytest test suite (12 test files)
+├── tests/                      # Pytest test suite
+├── scripts/                    # Email processor and Xero login tools
+├── docs/                       # Pipeline, database, Xero, changelogs, n8n workflow
+├── data/                       # Local SQLite database and sample invoices (not in Git)
+├── CLAUDE.md / AGENTS.md       # Instructions for AI coding agents
 ├── .github/workflows/
-│   └── ci.yml                  # GitHub Actions: lint, test (Postgres + Redis), docker build
+│   └── ci.yml                  # GitHub Actions: lint, docker build
 ├── docker-compose.yml          # Full stack orchestration
 ├── Dockerfile                  # Container build
 └── pyproject.toml              # Project config & dependencies

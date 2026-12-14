@@ -2,7 +2,7 @@
 """Standalone Gmail invoice processor — polls inbox, processes invoices inline.
 
 No Celery/Redis needed. Run directly:
-    python run_email_processor.py
+    python scripts/run_email_processor.py   (from the project root)
 
 Hits Gmail via IMAP, extracts invoice attachments, and runs the full pipeline:
 preprocessing → LLM extraction → validation → DB save → Airtable sync.
@@ -24,7 +24,7 @@ from email.header import decode_header
 from typing import Optional
 
 # Ensure the app package is importable
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.config import settings
 from app.core.storage import storage

@@ -70,3 +70,7 @@ start_email_processor.ps1
 .coverage
 coverage.xml
 test_invoice_processor.db
+# Old files kept locally (contains debug output, never publish)
+archive/
+*.db-shm
+*.db-wal
