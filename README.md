@@ -43,6 +43,8 @@ Each run seeds a fresh SQLite database and creates synthetic invoice PDFs in a s
 | Extraction | UBL and CII XML and Factur-X PDFs with embedded CII are parsed directly. Ordinary PDFs and images use the configured vision model. This workspace uses a free NVIDIA vision model (Nemotron VL) through a custom OpenAI-compatible endpoint. |
 | Three-way matching | For receipt-required purchase orders, compare each billed line with the order and recorded deliveries. Partial receipts add together, and previously billed units reduce the available quantity. The default tolerances are 0% for quantity and 5% for unit price. |
 | Holds and review | Review the source alongside extracted fields and line items. Holds show the reason, including receipt shortages, pricing discrepancies, duplicate invoices, changed bank details, and totals that fail validation. Saving a review rechecks matching after a receipt is recorded. |
+| Exception agent | On a held invoice, **Investigate** explains why it is held, shows the evidence and proposes a fix. A named reviewer applies or rejects the fix, and can open a drafted supplier email in their own email app. The agent only reads and nothing is sent automatically ([details](docs/AGENT.md)). |
+| Account coding | Suggests a ledger account per line from earlier confirmed invoices of the same vendor, with a confidence. A reviewer's confirmation becomes new learning data and is used for Xero. |
 | Reporting and export | The dashboard shows processing and approval metrics, hold reasons, and three-way match counts. The API also provides spend analytics and CSV/JSON export. |
 | Optional integrations | Configure signed webhooks, email approvals, or Airtable and Xero delivery as needed. The demo disables external delivery. |
 

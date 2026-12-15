@@ -24,37 +24,35 @@ Most sources are vendor blogs, so treat their numbers as rough.
 
 Reported exception rates run from about 9% (best teams) to about 22% (average), so handling exceptions well matters more than extracting the easy invoices.
 
-## Claimed in the README but not true yet
+## Status (2026-12-15)
 
-Fix these or remove the claim before showing the project to anyone:
-duplicate detection, "3-way" matching (it is 2-way), folder watch, `.eml` upload, webhook signing secret (accepted, never used), "Claude" (your setup runs Qwen).
+Features F1 to F9 are built.
 
-## Features to add
+Still open from the old README claims: folder watch (planned), webhook signing secret (check it is used), and one invoice per `.eml` upload.
 
-Ordered by portfolio value for the effort. Portfolio value is my judgment; I found no source on what employers or clients look for.
+## Features
 
-| # | Feature | Why it impresses | Size |
-|---|---------|------------------|------|
-| F1 | **Accuracy report**: per-field precision and recall on labelled sample invoices ([method](https://arxiv.org/html/2510.15727v1)) | Real numbers instead of "AI-powered" | M |
-| F2 | **Review screen**: document beside extracted fields, with confidence, correct, approve | The part people can see in a demo | L |
-| F3 | **Risk checks**: duplicates, changed bank details, unusual amounts; blocks approval and Xero | Protects money; strong business story | M |
-| F4 | **Dashboard**: touchless rate, hold reasons, processing time, AI cost per invoice | Shows business thinking | S |
-| F5 | **Exception agent**: investigates held invoices (vendor, PO, history), proposes a fix and drafts the supplier email; a human approves | Practical agentic AI | M |
-| F6 | **Account coding suggestions** learned from past corrections per vendor | The system improves with use | M |
-| F7 | **E-invoice input** (UBL, CII, Factur-X), parsed without AI | Current topic, few portfolio projects have it | M |
-| F8 | **Real 3-way matching** with goods receipts and tolerances | Shows accounting knowledge | M |
-| F9 | **Demo package**: fake data, screenshots, short video, honest README | Without it nobody sees the rest | S |
+| # | Feature | Status |
+|---|---------|--------|
+| F1 | Accuracy report | Done, 99.3% precision and recall on 22 synthetic invoices |
+| F2 | Review screen | Done |
+| F3 | Risk checks | Done |
+| F4 | Dashboard | Done |
+| F5 | Exception agent: investigate, apply an approved fix, draft supplier emails | Done, a person sends and approves |
+| F6 | Account coding suggestions | Done |
+| F7 | E-invoice input (UBL, CII, Factur-X) | Done |
+| F8 | Real 3-way matching with goods receipts and tolerances | Done |
+| F9 | Demo package | Done (`python scripts/seed_demo.py`) |
+
+## Ideas for later
+
+- Approval routing: several approvers, delegation, escalation.
+- Folder watch for ingestion.
+- Let the agent handle more steps, only after it proves reliable.
+- Read the webhook signing secret, or remove the setting.
 
 ## Not recommended now
 
 - **Sending payments:** moves real money and brings regulation.
 - **Supplier portal, many ERP connectors:** large, and add little to a portfolio.
 - **Training your own OCR model:** the vision model already does this.
-
-## Order
-
-1. Fixes: tasks 0 to 7.
-2. Proof: F1, F2.
-3. Value: F3, F4, F5.
-4. Depth: F6, F7, F8.
-5. Publish: F9.
