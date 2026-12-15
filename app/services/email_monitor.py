@@ -7,6 +7,7 @@ import hashlib
 import imaplib
 import logging
 from email.header import decode_header
+from pathlib import PurePath
 from typing import Optional
 
 from sqlalchemy import select
@@ -38,6 +39,8 @@ def decode_mime_header(header_value: str) -> str:
 
 ALLOWED_ATTACHMENT_TYPES = {
     "application/pdf": "pdf",
+    "application/xml": "xml",
+    "text/xml": "xml",
     "image/jpeg": "jpg",
     "image/png": "png",
     "image/tiff": "tiff",
@@ -47,14 +50,13 @@ ALLOWED_ATTACHMENT_TYPES = {
 def is_invoice_attachment(part) -> Optional[str]:
     """Check if an email part is an invoice attachment. Returns extension or None."""
     content_type = part.get_content_type()
-    content_disposition = str(part.get("Content-Disposition", ""))
-
-    if content_type not in ALLOWED_ATTACHMENT_TYPES:
+    if part.get_content_disposition() != "attachment":
         return None
-    if "attachment" not in content_disposition:
+    if content_type == "application/octet-stream":
+        if PurePath(part.get_filename() or "").suffix.lower() == ".xml":
+            return "xml"
         return None
-
-    return ALLOWED_ATTACHMENT_TYPES[content_type]
+    return ALLOWED_ATTACHMENT_TYPES.get(content_type)
 
 
 async def check_email_inbox() -> int:

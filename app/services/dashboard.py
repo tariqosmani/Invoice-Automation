@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.llm_client import usage_log
 from app.models.ai_usage import AIUsage
+from app.models.goods_receipt import ReceiptMatch
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus, POMatchStatus
 from app.models.processing_log import ProcessingLog
 from app.models.risk import RiskFlag
@@ -91,7 +92,10 @@ async def operations_stats(db: AsyncSession) -> dict:
                 Invoice.approval_status,
                 Invoice.po_match_status,
                 Invoice.created_at,
-            ).where(Invoice.status.in_(FINISHED))
+                ReceiptMatch.status.label("receipt_status"),
+            )
+            .outerjoin(ReceiptMatch, ReceiptMatch.invoice_id == Invoice.id)
+            .where(Invoice.status.in_(FINISHED))
         )
     ).all()
 
@@ -125,11 +129,14 @@ async def operations_stats(db: AsyncSession) -> dict:
 
     touchless = exceptions = held = 0
     reasons: Counter[str] = Counter()
+    receipt_counts: Counter[str] = Counter()
     hours: list[float] = []
     totals: list[dict] = []
     for invoice in invoices:
         steps = times.get(invoice.id, {})
         done = invoice.status == InvoiceStatus.done
+        if invoice.receipt_status:
+            receipt_counts[invoice.receipt_status] += 1
         reviewed = ("review", "success") in steps
         problem = not done or reviewed or invoice.id in flagged
         exceptions += problem
@@ -144,7 +151,9 @@ async def operations_stats(db: AsyncSession) -> dict:
             why = set(open_codes.get(invoice.id, ()))
             if invoice.status == InvoiceStatus.failed:
                 why.add("processing_failed")
-            if invoice.po_match_status == POMatchStatus.discrepancy:
+            if invoice.receipt_status in ("awaiting_receipt", "mismatch"):
+                why.add(f"receipt_{invoice.receipt_status}")
+            elif invoice.po_match_status == POMatchStatus.discrepancy:
                 why.add("po_mismatch")
             reasons.update(why or {"checks_or_low_confidence"})
 
@@ -164,6 +173,7 @@ async def operations_stats(db: AsyncSession) -> dict:
         "exception_rate": _ratio(exceptions, len(invoices)),
         "held": held,
         "hold_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common()],
+        "receipt_match_counts": dict(receipt_counts),
         "avg_hours_to_approval": _ratio(sum(hours), len(hours)),
         "approval_count": len(hours),
         "usage_known": len(totals),

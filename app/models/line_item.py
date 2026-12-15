@@ -34,6 +34,7 @@ class LineItem(Base):
     net_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
     gross_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 2), nullable=True)
     item_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    account_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Relationship

@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import logging
 from email import policy
+from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import PurePath
 
@@ -89,8 +90,17 @@ def convert_to_images(file_bytes: bytes, file_type: str) -> list[bytes]:
     return [file_bytes]
 
 
-def _email_attachment_images(content: bytes) -> list[bytes]:
+def email_attachments(content: bytes) -> list[EmailMessage]:
     message = BytesParser(policy=policy.default).parsebytes(content)
+    return [
+        part
+        for part in message.walk()
+        if not part.is_multipart()
+        and (part.get_filename() or part.get_content_disposition() == "attachment")
+    ]
+
+
+def _email_attachment_images(content: bytes) -> list[bytes]:
     extensions = {
         "application/pdf": "pdf",
         "image/jpeg": "jpeg",
@@ -99,10 +109,8 @@ def _email_attachment_images(content: bytes) -> list[bytes]:
     }
     supported = {*extensions.values(), "jpg"}
     images = []
-    for part in message.walk():
+    for part in email_attachments(content):
         filename = part.get_filename()
-        if part.is_multipart() or (not filename and part.get_content_disposition() != "attachment"):
-            continue
         attachment_type = extensions.get(part.get_content_type())
         if attachment_type is None and part.get_content_type() == "application/octet-stream":
             attachment_type = PurePath(filename or "").suffix.lower().lstrip(".")

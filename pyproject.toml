@@ -29,8 +29,9 @@ dependencies = [
 
     # PDF & image processing
     "pdfplumber>=0.10.0",
-    "pypdf>=4.0.0",
-    "Pillow>=10.0.0",
+    "pypdf>=6.10.2",
+    "defusedxml>=0.7.1",
+    "Pillow>=10.1.0",
     "opencv-python>=4.8.1",
 
     # OCR (fallback)

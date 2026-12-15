@@ -6,6 +6,7 @@ from app.models.api_key import ApiKey
 from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
 from app.models.extraction_confidence import ExtractionConfidence
+from app.models.goods_receipt import GoodsReceipt, ReceiptMatch
 from app.models.invoice import (
     ApprovalStatus,
     Invoice,
@@ -42,6 +43,8 @@ __all__ = [
     "PurchaseOrder",
     "POStatus",
     "POMatch",
+    "GoodsReceipt",
+    "ReceiptMatch",
     "Vendor",
     "VendorBankDetails",
     "RiskFlag",

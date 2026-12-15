@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -86,8 +87,10 @@ class Settings(BaseSettings):
 
     # Processing
     confidence_threshold: float = 0.85
+    po_quantity_tolerance_pct: Decimal = Field(Decimal("0"), ge=0, le=100)
+    po_price_tolerance_pct: Decimal = Field(Decimal("5"), ge=0, le=100)
     max_file_size_mb: int = 50
-    allowed_extensions: str = "pdf,jpg,jpeg,png,tiff,eml"
+    allowed_extensions: str = "pdf,jpg,jpeg,png,tiff,eml,xml"
 
     # Email
     email_host: Optional[str] = None

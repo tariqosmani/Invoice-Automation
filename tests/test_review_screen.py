@@ -1,5 +1,5 @@
 import io
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -9,6 +9,8 @@ from app.core.storage import storage
 from app.models.approval_token import ApprovalToken
 from app.models.extraction_confidence import ExtractionConfidence
 from app.models.invoice import Invoice, InvoiceStatus
+from app.models.line_item import LineItem
+from app.models.vendor import Vendor
 
 
 async def _invoice(db_session, status=InvoiceStatus.done) -> Invoice:
@@ -49,6 +51,46 @@ async def test_pages_are_images(client, db_session):
     pages = (await client.get(f"/api/v1/invoices/{invoice.id}/pages")).json()["pages"]
     assert len(pages) == 1
     assert pages[0].startswith("data:image/png;base64,")
+
+
+async def test_confirmed_line_accounts_teach_future_same_vendor_suggestions(client, db_session):
+    vendor = Vendor(canonical_name="Supplier")
+    db_session.add(vendor)
+    await db_session.flush()
+    older = await _invoice(db_session)
+    earlier = await _invoice(db_session)
+    current = await _invoice(db_session, InvoiceStatus.needs_review)
+    old_line, earlier_line, current_line = [
+        LineItem(invoice_id=invoice.id, line_number=1, description=" Paper  Rolls ")
+        for invoice in (older, earlier, current)
+    ]
+    for day, invoice in enumerate((older, earlier, current), start=1):
+        invoice.created_at = datetime(2026, 1, day, tzinfo=UTC)
+        invoice.vendor_id = vendor.id
+    old_line.account_code = "410"
+    db_session.add_all((old_line, earlier_line, current_line))
+    await db_session.commit()
+    url = f"/api/v1/invoices/{current.id}"
+    endpoint = f"/api/v1/invoices/{earlier.id}/lines/{earlier_line.id}/account"
+
+    async def suggestion():
+        detail = (await client.get(url)).json()
+        assert detail["status"] == "needs_review"
+        assert detail["line_items"][0]["account_code"] is None
+        return detail["line_items"][0]["account_suggestion"]
+
+    assert (await suggestion())["account_code"] == "410"
+    assert (await client.put(endpoint, json={"account_code": "420"})).status_code == 200
+    assert await suggestion() is None  # A tie does not suggest a code.
+    assert (await client.put(endpoint, json={"account_code": "410"})).status_code == 200
+    assert await suggestion() == {
+        "account_code": "410",
+        "confidence": 1.0,
+        "matching_lines": 2,
+    }
+    assert (
+        await client.put(f"{url}/lines/{earlier_line.id}/account", json={"account_code": "999"})
+    ).status_code == 404
 
 
 @pytest.mark.asyncio

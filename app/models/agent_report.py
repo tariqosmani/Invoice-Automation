@@ -1,12 +1,12 @@
-"""What the exception agent found about a held invoice. A proposal only: nothing acts on it."""
+"""The exception agent's findings and the reviewer's decision."""
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Text, Uuid, func
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, String, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -26,6 +26,11 @@ class AgentReport(Base):
     evidence: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     proposed_fix: Mapped[str] = mapped_column(Text, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+    changes: Mapped[list[dict] | None] = mapped_column(JSON, nullable=True)
+    decision: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    supplier_email_draft: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
 
     invoice: Mapped[Invoice] = relationship("Invoice", back_populates="agent_reports")

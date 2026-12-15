@@ -64,6 +64,11 @@ temp/
 *.jpeg
 # Synthetic invoices for the accuracy report
 !tests/eval/invoices/*
+!tests/fixtures/einvoices/factur-x-invoice.pdf
+!docs/screenshots/invoice-list.png
+!docs/screenshots/invoice-review.png
+!docs/screenshots/matched-invoice.png
+!docs/screenshots/dashboard.png
 
 # PowerShell helper
 start_email_processor.ps1

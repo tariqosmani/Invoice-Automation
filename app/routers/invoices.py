@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from base64 import b64encode
@@ -23,15 +24,24 @@ from app.models.agent_report import AgentReport
 from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
 from app.models.extraction_confidence import ExtractionConfidence
+from app.models.goods_receipt import ReceiptMatch
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceSource, InvoiceStatus
+from app.models.line_item import LineItem
 from app.models.processing_log import ProcessingLog
+from app.models.purchase_order import PurchaseOrder
 from app.models.risk import RiskFlag, VendorBankDetails
 from app.schemas import (
+    AgentCorrection,
+    AgentFixDecision,
     AgentReportResponse,
     ClearFlagRequest,
     DashboardStats,
+    ExtractedDataResponse,
+    FieldCorrection,
     InvoiceListResponse,
     InvoiceResponse,
+    LineAccountRequest,
+    LineItemResponse,
     PaginatedResponse,
     ProcessingLogResponse,
     ReviewRequest,
@@ -39,12 +49,15 @@ from app.schemas import (
     RiskFlagResponse,
     UploadResponse,
 )
+from app.services.account_coding import suggest_accounts
 from app.services.agent import AgentError, investigate, load_invoice
 from app.services.approval import send_approval_webhook
 from app.services.dashboard import operations_stats, usage_totals
 from app.services.ingestion import create_invoice_record
+from app.services.po_matching import match_purchase_order
 from app.services.preprocessor import convert_to_images
 from app.services.risk import DUPLICATE_CODES, open_flags, run_risk_checks
+from app.services.validator import validate_extraction
 from app.services.vendor_matching import match_vendor
 from app.workers.invoice_worker import dispatch_invoice
 
@@ -406,15 +419,34 @@ async def get_invoice(
     # Access relationships (already loaded)
     ed = invoice.extracted_data
     items = invoice.line_items or []
+    suggestions = await suggest_accounts(db, invoice)
 
     record = invoice.vendor_id and await db.get(VendorBankDetails, invoice.vendor_id)
+    receipt = (
+        await db.execute(
+            select(ReceiptMatch, PurchaseOrder.po_number)
+            .join(PurchaseOrder, PurchaseOrder.id == ReceiptMatch.po_id)
+            .where(ReceiptMatch.invoice_id == invoice.id)
+        )
+    ).one_or_none()
 
     return InvoiceResponse(
         ai_usage=usage_totals(invoice.ai_usage),
-        agent_report=max(invoice.agent_reports, key=lambda a: a.created_at, default=None),
+        agent_report=max(invoice.agent_reports, key=lambda a: (a.created_at, a.id), default=None),
         risk_flags=sorted(invoice.risk_flags, key=lambda flag: (flag.created_at, flag.code)),
         vendor_id=invoice.vendor_id,
         vendor_record_bank=record,
+        receipt_match=(
+            {
+                "po_number": receipt.po_number,
+                "status": receipt.ReceiptMatch.status,
+                "receipts": receipt.ReceiptMatch.receipts,
+                "lines": receipt.ReceiptMatch.lines,
+                "issues": receipt.ReceiptMatch.issues,
+            }
+            if receipt
+            else None
+        ),
         id=invoice.id,
         organization_id=invoice.organization_id,
         status=invoice.status.value if hasattr(invoice.status, "value") else invoice.status,
@@ -430,12 +462,45 @@ async def get_invoice(
         created_at=invoice.created_at,
         updated_at=invoice.updated_at,
         extracted_data=ed,
-        line_items=items,
+        line_items=[
+            LineItemResponse.model_validate(item).model_copy(
+                update={"account_suggestion": suggestions.get(item.id)}
+            )
+            for item in items
+        ],
         approval_status=invoice.approval_status.value,
         confidence={
             c.field_name: 1.0 if c.reviewed else c.confidence for c in invoice.confidence_scores
         },
     )
+
+
+@router.put("/{invoice_id}/lines/{line_id}/account", response_model=LineItemResponse)
+async def confirm_line_account(
+    invoice_id: uuid.UUID,
+    line_id: uuid.UUID,
+    request: LineAccountRequest,
+    db: AsyncSession = Depends(get_session),
+) -> LineItem:
+    invoice = await db.get(Invoice, invoice_id, with_for_update=True)
+    line = await db.get(LineItem, line_id, with_for_update=True)
+    if invoice is None or line is None or line.invoice_id != invoice_id:
+        raise HTTPException(404, "Invoice line not found")
+    if invoice.xero_invoice_id or invoice.approval_status == ApprovalStatus.rejected:
+        raise HTTPException(409, "Account coding is closed for this invoice")
+    previous = line.account_code
+    if previous != request.account_code:
+        line.account_code = request.account_code
+        db.add(
+            ProcessingLog(
+                invoice_id=invoice_id,
+                step="account_coding",
+                status="confirmed",
+                message=f"Line {line.line_number}: {previous or '(blank)'} → {line.account_code}",
+            )
+        )
+        await db.commit()
+    return line
 
 
 @router.get("/{invoice_id}/file", response_class=Response)
@@ -466,8 +531,9 @@ async def download_invoice_file(
 
 @router.get("/{invoice_id}/pages")
 async def invoice_pages(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_session)) -> dict:
-    """The source document as images, so any file type can be shown in a browser."""
+    """Return the source document as page images or XML text."""
     from app.core.storage import storage
+    from app.services.einvoice import EInvoiceError, find_invoice_xml, xml_preview
 
     invoice = await db.get(Invoice, invoice_id)
     if invoice is None:
@@ -476,6 +542,15 @@ async def invoice_pages(invoice_id: uuid.UUID, db: AsyncSession = Depends(get_se
         content = await asyncio.to_thread(storage.read, invoice.file_path)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="Invoice file not found") from exc
+    if invoice.file_type in {"xml", "eml"}:
+        try:
+            structured = await asyncio.to_thread(find_invoice_xml, content, invoice.file_type)
+            if structured is not None:
+                xml, embedded = structured
+                if not embedded:
+                    return {"pages": [], "xml": await asyncio.to_thread(xml_preview, xml)}
+        except EInvoiceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     images = await asyncio.to_thread(convert_to_images, content, invoice.file_type)
     return {
         "pages": [
@@ -503,6 +578,83 @@ async def investigate_invoice(
         return await investigate(db, invoice)
     except AgentError as exc:
         raise HTTPException(status_code=502, detail=f"No result: {exc}") from exc
+
+
+@router.post("/{invoice_id}/agent-reports/{report_id}/decision", response_model=AgentReportResponse)
+async def decide_agent_fix(
+    invoice_id: uuid.UUID,
+    report_id: uuid.UUID,
+    request: AgentFixDecision,
+    db: AsyncSession = Depends(get_session),
+) -> AgentReport:
+    """Record a human decision on the latest proposal for a held invoice."""
+    # Serialize decisions before reading the report and current values on SQLite and PostgreSQL.
+    await db.execute(
+        update(Invoice).where(Invoice.id == invoice_id).values(updated_at=Invoice.updated_at)
+    )
+    invoice = await db.scalar(
+        select(Invoice)
+        .where(Invoice.id == invoice_id)
+        .options(selectinload(Invoice.extracted_data), selectinload(Invoice.line_items))
+        .execution_options(populate_existing=True)
+    )
+    report = await db.get(AgentReport, report_id, populate_existing=True)
+    if invoice is None or report is None or report.invoice_id != invoice_id:
+        raise HTTPException(404, "Invoice or proposal not found")
+    latest_id = await db.scalar(
+        select(AgentReport.id)
+        .where(AgentReport.invoice_id == invoice_id)
+        .order_by(AgentReport.created_at.desc(), AgentReport.id.desc())
+        .limit(1)
+    )
+    if report.id != latest_id or report.decision is not None or not report.changes:
+        raise HTTPException(409, "This proposal is no longer available for a decision")
+    if (
+        invoice.approval_status != ApprovalStatus.pending_approval
+        or invoice.xero_invoice_id
+        or (invoice.status != InvoiceStatus.needs_review and not await open_flags(db, invoice_id))
+    ):
+        raise HTTPException(409, "This invoice is no longer awaiting review")
+
+    audit = {"report_id": str(report.id), "decided_by": request.decided_by}
+    if request.decision == "approve":
+        corrections = []
+        for change in report.changes:
+            correction = AgentCorrection.model_validate(change)
+            previous = getattr(invoice.extracted_data, correction.field_name, None)
+            if (str(previous) if previous is not None else None) != change["previous_value"]:
+                raise HTTPException(409, "A proposed field has changed. Investigate again.")
+            correction.reviewer_notes = f"Accepted by {request.decided_by} from report {report.id}"
+            corrections.append(correction)
+
+        ed = await _apply_field_corrections(db, invoice, corrections)
+        await db.flush()
+        validation = validate_extraction(
+            ExtractedDataResponse.model_validate(ed).model_dump(),
+            [{"net_amount": line.net_amount} for line in invoice.line_items],
+        )
+        invoice.confidence_score = validation["overall_confidence"]
+        invoice.status = InvoiceStatus.needs_review
+        invoice.needs_review = True
+        await match_purchase_order(str(invoice_id), db, receipts_only=True)
+        await run_risk_checks(db, invoice_id)
+        audit.update(
+            changes=report.changes,
+            validation_errors=validation["validation_errors"],
+            validation_warnings=validation["validation_warnings"],
+        )
+
+    report.decision = request.decision
+    db.add(
+        ProcessingLog(
+            invoice_id=invoice_id,
+            step="agent_fix",
+            status="applied" if request.decision == "approve" else "rejected",
+            message=json.dumps(audit),
+        )
+    )
+    await db.commit()
+    return report
 
 
 @router.post("/{invoice_id}/approve")
@@ -562,42 +714,7 @@ async def review_invoice(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
 
-    if request.corrections and invoice.extracted_data is None:
-        invoice.extracted_data = ExtractedData()
-    ed = invoice.extracted_data
-    for correction in request.corrections:
-        value = correction.corrected_value
-        value_text = str(value) if value is not None else None
-        previous_value = getattr(ed, correction.field_name)
-        # Find existing confidence record or create one
-        conf_q = select(ExtractionConfidence).where(
-            ExtractionConfidence.invoice_id == invoice_id,
-            ExtractionConfidence.field_name == correction.field_name,
-        )
-        conf_result = await db.execute(conf_q)
-        confidence = conf_result.scalars().first()
-
-        if confidence:
-            confidence.corrected_value = value_text
-            confidence.reviewed = True
-            confidence.reviewer_notes = correction.reviewer_notes
-        else:
-            confidence = ExtractionConfidence(
-                invoice_id=invoice_id,
-                field_name=correction.field_name,
-                value=str(previous_value) if previous_value is not None else None,
-                corrected_value=value_text,
-                confidence=1.0,
-                method="rule",
-                reviewed=True,
-                reviewer_notes=correction.reviewer_notes,
-            )
-            db.add(confidence)
-
-        setattr(ed, correction.field_name, value)
-        if correction.field_name == "due_date":
-            invoice.due_date = value
-
+    ed = await _apply_field_corrections(db, invoice, request.corrections)
     if ed is None or not ed.vendor_name or ed.grand_total is None:
         # The raised error rolls back the corrections above.
         raise HTTPException(422, "Fill in at least vendor name and grand total first")
@@ -625,6 +742,8 @@ async def review_invoice(
         )
     )
     # Runs on the corrected values. Open flags put the invoice back on hold.
+    if not invoice.xero_invoice_id and invoice.approval_status != ApprovalStatus.rejected:
+        await match_purchase_order(str(invoice_id), db, receipts_only=True)
     await run_risk_checks(db, invoice_id)
 
     if settings.xero_enabled and invoice.status == InvoiceStatus.done:
@@ -644,6 +763,40 @@ async def review_invoice(
         status=invoice.status.value,
         corrections_applied=corrections_applied,
     )
+
+
+async def _apply_field_corrections(
+    db: AsyncSession, invoice: Invoice, corrections: list[FieldCorrection]
+) -> ExtractedData | None:
+    if corrections and invoice.extracted_data is None:
+        invoice.extracted_data = ExtractedData()
+    ed = invoice.extracted_data
+    for correction in corrections:
+        field = correction.field_name
+        value = correction.corrected_value
+        previous = getattr(ed, field)
+        confidence = await db.scalar(
+            select(ExtractionConfidence).where(
+                ExtractionConfidence.invoice_id == invoice.id,
+                ExtractionConfidence.field_name == field,
+            )
+        )
+        if confidence is None:
+            confidence = ExtractionConfidence(
+                invoice_id=invoice.id,
+                field_name=field,
+                value=str(previous) if previous is not None else None,
+                confidence=1.0,
+                method="rule",
+            )
+            db.add(confidence)
+        confidence.corrected_value = str(value) if value is not None else None
+        confidence.reviewed = True
+        confidence.reviewer_notes = correction.reviewer_notes
+        setattr(ed, field, value)
+        if field == "due_date":
+            invoice.due_date = value
+    return ed
 
 
 @router.post("/{invoice_id}/flags/{flag_id}/clear", response_model=RiskFlagResponse)

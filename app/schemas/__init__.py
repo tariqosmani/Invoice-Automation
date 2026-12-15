@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import (
     BaseModel,
@@ -28,6 +28,18 @@ OrganizationID = Annotated[
 # ─── Line Items ───────────────────────────────────────────────────
 
 
+class AccountSuggestion(BaseModel):
+    account_code: str
+    confidence: float
+    matching_lines: int
+
+
+class LineAccountRequest(BaseModel):
+    account_code: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)
+    ]
+
+
 class LineItemResponse(BaseModel):
     id: uuid.UUID
     line_number: int
@@ -41,6 +53,8 @@ class LineItemResponse(BaseModel):
     net_amount: Optional[Decimal] = None
     gross_amount: Optional[Decimal] = None
     item_code: Optional[str] = None
+    account_code: str | None = None
+    account_suggestion: AccountSuggestion | None = None
 
     model_config = {"from_attributes": True}
 
@@ -131,14 +145,67 @@ class AIUsageTotals(BaseModel):
     estimated_cost_usd: Optional[float]
 
 
+class AgentFieldChange(BaseModel):
+    field_name: str
+    previous_value: str | None
+    corrected_value: str
+
+
+class AgentFixDecision(BaseModel):
+    decision: Literal["approve", "reject"]
+    decided_by: PersonName
+
+    model_config = {"extra": "forbid"}
+
+
+class SupplierEmailDraft(BaseModel):
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=150)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
+
+    model_config = {"extra": "forbid"}
+
+    @field_validator("subject", mode="before")
+    @classmethod
+    def single_line_subject(cls, value):
+        if isinstance(value, str) and any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("The email subject must be a single line")
+        return value
+
+
 class AgentReportResponse(BaseModel):
+    id: uuid.UUID
     why_held: str
     evidence: list[str]
     proposed_fix: str
     confidence: float
     created_at: datetime
+    changes: list[AgentFieldChange] | None
+    decision: Literal["approve", "reject"] | None
+    supplier_email_draft: SupplierEmailDraft | None
 
     model_config = {"from_attributes": True}
+
+
+class ReceiptMatchIssue(BaseModel):
+    code: str
+    reason: str
+
+
+class ReceiptMatchLine(BaseModel):
+    po_line_number: int
+    description: str
+    ordered_quantity: Decimal | None
+    received_quantity: Decimal
+    previously_billed: Decimal
+    invoice_quantity: Decimal
+
+
+class ReceiptMatchResponse(BaseModel):
+    po_number: str
+    status: Literal["matched", "awaiting_receipt", "mismatch"]
+    receipts: list[str]
+    lines: list[ReceiptMatchLine]
+    issues: list[ReceiptMatchIssue]
 
 
 class InvoiceResponse(BaseModel):
@@ -164,6 +231,7 @@ class InvoiceResponse(BaseModel):
     vendor_record_bank: Optional[BankDetails] = None
     ai_usage: Optional[AIUsageTotals] = None  # None: unknown
     agent_report: Optional[AgentReportResponse] = None  # the latest one
+    receipt_match: ReceiptMatchResponse | None = None
 
     extracted_data: Optional[ExtractedDataResponse] = None
     line_items: list[LineItemResponse] = []
@@ -258,6 +326,27 @@ class ReviewRequest(BaseModel):
     corrections: list[FieldCorrection]
 
 
+class AgentCorrection(FieldCorrection):
+    field_name: Literal[
+        "invoice_number",
+        "issue_date",
+        "due_date",
+        "currency",
+        "subtotal",
+        "tax_total",
+        "discount_total",
+        "grand_total",
+    ]
+    corrected_value: str | date | Decimal
+
+    @field_validator("corrected_value")
+    @classmethod
+    def require_value(cls, value: str | date | Decimal) -> str | date | Decimal:
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("A correction needs a value")
+        return value
+
+
 class ReviewResponse(BaseModel):
     invoice_id: uuid.UUID
     status: str
@@ -292,6 +381,7 @@ class Operations(BaseModel):
     exception_rate: Optional[float]
     held: int
     hold_reasons: list[HoldReason]
+    receipt_match_counts: dict[str, int]
     avg_hours_to_approval: Optional[float]
     approval_count: int
     usage_known: int

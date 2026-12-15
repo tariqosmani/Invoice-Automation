@@ -8,11 +8,16 @@ import uuid
 from typing import Any
 
 from rapidfuzz import fuzz
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.invoice import Invoice, POMatchStatus
+from app.models.goods_receipt import ReceiptMatch
+from app.models.invoice import Invoice, InvoiceStatus, POMatchStatus
+from app.models.po_match import POMatch
+from app.models.processing_log import ProcessingLog
+from app.models.purchase_order import POStatus, PurchaseOrder
+from app.services.receipt_matching import lock_order, reconcile_receipts
 
 logger = logging.getLogger(__name__)
 
@@ -20,16 +25,13 @@ VENDOR_MATCH_THRESHOLD = 85  # percent
 LINE_ITEM_VARIANCE_THRESHOLD = 0.05  # 5%
 
 
-async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) -> dict:
+async def match_purchase_order(
+    invoice_id: str, db: AsyncSession | None = None, *, receipts_only: bool = False
+) -> dict:
     """Find and match a purchase order for the given invoice.
 
     Returns a dict with match result information.
     """
-    from app.models.invoice import InvoiceStatus
-    from app.models.po_match import POMatch
-    from app.models.processing_log import ProcessingLog
-    from app.models.purchase_order import PurchaseOrder
-
     close_session = False
     if db is None:
         from app.database import async_session_factory
@@ -60,14 +62,30 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
             logger.info("Invoice %s has no extracted data — skipping PO match", invoice_id)
             return {"matched": False, "reason": "No extracted data"}
 
-        # Load all open POs
-        po_result = await db.execute(select(PurchaseOrder).where(PurchaseOrder.status == "open"))
+        prior = await db.get(ReceiptMatch, invoice.id, populate_existing=True)
+        if prior is not None and invoice.xero_invoice_id:
+            # A retry must preserve the received units already reserved by a posted bill.
+            return {
+                "matched": prior.status == "matched",
+                "po_id": str(prior.po_id),
+                "receipt_match_status": prior.status,
+                "discrepancies": prior.issues,
+            }
+        po_result = await db.execute(
+            select(PurchaseOrder)
+            .where(
+                or_(PurchaseOrder.status == POStatus.open, PurchaseOrder.requires_receipt.is_(True))
+            )
+            .order_by(PurchaseOrder.po_number)
+        )
         all_pos = po_result.scalars().all()
 
         if not all_pos:
             logger.info("No open purchase orders to match against")
-            invoice.po_match_status = POMatchStatus.unmatched
-            await db.flush()
+            if not receipts_only:
+                invoice.matched_po_id = None
+                invoice.po_match_status = POMatchStatus.unmatched
+                await db.flush()
             return {"matched": False, "reason": "No POs available"}
 
         # Build search text from extracted data
@@ -87,8 +105,8 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
 
         for po in all_pos:
             # 1. Direct PO number match
-            if ed.po_number and ed.po_number.lower() == po.po_number.lower():
-                score = 100.0
+            if ed.po_number and ed.po_number.strip().casefold() == po.po_number.casefold():
+                score = 101.0
             elif ed.invoice_number and ed.invoice_number.lower() == po.po_number.lower():
                 score = 100.0
             elif po.po_number.lower() in search_text:
@@ -110,17 +128,31 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
                 best_score = score
                 best_match = po
 
-        if not best_match:
-            invoice.po_match_status = POMatchStatus.unmatched
-            await db.flush()
+        if prior and (best_match is None or not best_match.requires_receipt):
+            best_match = await db.get(PurchaseOrder, prior.po_id)
+            best_score = (
+                100 if best_match.po_number.casefold() == (ed.po_number or "").casefold() else 0
+            )
+
+        if best_match is None:
+            if not receipts_only:
+                invoice.matched_po_id = None
+                invoice.po_match_status = POMatchStatus.unmatched
+                await db.flush()
             logger.info("Invoice %s: no PO matched", invoice_id)
             return {"matched": False, "reason": "No matching PO found"}
 
-        # Compare line items for discrepancies
-        discrepancies = _compare_line_items(
-            invoice.line_items or [],
-            best_match.line_items,
-        )
+        best_score = min(best_score, 100)
+        requires_receipt = await lock_order(db, best_match.id)
+        receipt_match = None
+        if requires_receipt:
+            prior = await db.get(ReceiptMatch, invoice.id, populate_existing=True)
+            receipt_match = await reconcile_receipts(db, invoice, best_match, prior)
+            discrepancies = receipt_match.issues
+        elif receipts_only:
+            return {"matched": False, "reason": "Goods receipt not required"}
+        else:
+            discrepancies = _compare_line_items(invoice.line_items or [], best_match.line_items)
 
         # Determine match status
         if discrepancies:
@@ -147,12 +179,13 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
         invoice.po_match_status = match_status
 
         # Log
+        issue_label = "discrepancy" if len(discrepancies) == 1 else "discrepancies"
         log = ProcessingLog(
             invoice_id=invoice.id,
             step="po_matching",
             status="success" if not discrepancies else "discrepancy",
-            message=f"Matched PO {best_match.po_number} (confidence: {best_score:.0f}%)"
-            + (f", {len(discrepancies)} discrepancies" if discrepancies else ""),
+            message=f"PO {best_match.po_number} (confidence: {best_score:.0f}%)"
+            + (f", {len(discrepancies)} {issue_label}" if discrepancies else ""),
         )
         db.add(log)
         await db.flush()
@@ -172,6 +205,7 @@ async def match_purchase_order(invoice_id: str, db: AsyncSession | None = None) 
             "confidence": best_score / 100.0,
             "discrepancies": discrepancies,
             "match_status": match_status.value,
+            "receipt_match_status": receipt_match.status if receipt_match else None,
         }
 
     finally:

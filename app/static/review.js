@@ -1,5 +1,6 @@
 // Everything from an invoice is written with textContent or .value, never as HTML.
 const $ = (id) => document.getElementById(id);
+const demo = document.body.hasAttribute("data-demo");
 const FIELDS = [
   "vendor_name", "invoice_number", "invoice_type", "issue_date", "due_date", "currency",
   "subtotal", "tax_total", "grand_total", "po_number", "payment_terms", "vendor_tax_id",
@@ -15,8 +16,13 @@ const REASONS = {
   unusual_amount: ["Amount is unusually high", "Check the total against the document."],
   totals: ["Totals do not add up", "Correct the amounts, then save."],
   po_mismatch: ["Does not match the purchase order", "Compare the invoice with the order."],
+  receipt_awaiting_receipt: ["Waiting for goods receipts", "Record the delivery against the purchase order, then save the invoice review."],
+  receipt_mismatch: ["Three-way match has discrepancies", "Open the invoice to compare the order, receipts and billed quantities."],
   processing_failed: ["Could not be read", "Open the invoice and look at its processing log."],
   checks_or_low_confidence: ["Please check the details", "Correct any wrong fields, then save."],
+};
+const RECEIPT_STATUS = {
+  matched: "Matched", awaiting_receipt: "Waiting for goods receipts", mismatch: "Discrepancies found",
 };
 let page = 1;
 let current = null;
@@ -33,13 +39,15 @@ function show(view) {
   for (const id of ["login", "list", "stats", "detail"]) $(id).hidden = id !== view;
   $("back").hidden = view !== "detail" && view !== "stats";
   $("showstats").hidden = view !== "list";
-  $("signout").hidden = view === "login";
+  $("signout").hidden = demo || view === "login";
 }
 
 async function api(path, options = {}, base = "/api/v1/invoices") {
+  const headers = { "Content-Type": "application/json" };
+  if (!demo) headers["X-API-Key"] = sessionStorage.getItem("apiKey");
   const response = await fetch(base + path, {
     ...options,
-    headers: { "X-API-Key": sessionStorage.getItem("apiKey"), "Content-Type": "application/json" },
+    headers,
   });
   if (response.status === 401) {
     sessionStorage.removeItem("apiKey");
@@ -150,6 +158,11 @@ async function loadStats() {
     item.append(text, linkButton("Show", hold.reason === "processing_failed" ? "failed" : "needs_review"), meter);
     return item;
   }));
+  $("receipt-counts").replaceChildren(...Object.entries(RECEIPT_STATUS).map(([status, label]) => {
+    const tile = document.createElement("div");
+    tile.append(element("dt", label), element("dd", count(ops.receipt_match_counts[status] || 0)));
+    return tile;
+  }));
 
   const outOf = (rate) => (rate === null ? "-" : `${Math.round(rate * ops.finished)} of ${ops.finished}`);
   const share = (rate, text) => (rate === null ? "No finished invoices yet" : `${Math.round(rate * 100)}% ${text}`);
@@ -159,8 +172,8 @@ async function loadStats() {
     ["Had a problem", outOf(ops.exception_rate), share(ops.exception_rate, "of finished invoices")],
     ["Time to approve", ops.avg_hours_to_approval === null ? "-" : duration(ops.avg_hours_to_approval),
       ops.approval_count ? `Average of ${plural(ops.approval_count)}` : "Nothing approved yet"],
-    ["AI use per invoice", tokens === null ? "None yet" : `${count(tokens)} tokens`,
-      tokens === null ? "Appears after you process a new invoice"
+    ["AI use per invoice", tokens === null ? (demo ? "No model calls" : "None yet") : `${count(tokens)} tokens`,
+      tokens === null ? (demo ? "Uses structured invoice data" : "Appears after you process a new invoice")
         : `Recorded for ${ops.usage_known} of ${ops.finished}`],
     ["AI cost per invoice", ops.avg_cost_usd !== null ? dollars(ops.avg_cost_usd) : "-",
       ops.avg_cost_usd !== null ? "Estimate"
@@ -188,7 +201,7 @@ async function openInvoice(id) {
   $("usage").textContent = used
     ? `AI tokens: ${count(used.input_tokens + used.output_tokens)} (${count(used.input_tokens)} in, ` +
       `${count(used.output_tokens)} out). Estimate: ${dollars(used.estimated_cost_usd)}`
-    : "AI tokens: unknown";
+    : demo ? "Source: embedded invoice XML · processed without a model" : "AI tokens: unknown";
 
   const reasons = log.filter((entry) =>
     ["failed", "needs_review"].includes(entry.status) ||
@@ -198,14 +211,35 @@ async function openInvoice(id) {
   $("reasons").replaceChildren(
     ...(invoice.status === "done" ? [] : reasons).map((reason) => element("li", reason)));
 
+  const receipt = invoice.receipt_match;
+  $("receipt-match").hidden = !receipt;
+  if (receipt) {
+    $("receipt-status").textContent = `${RECEIPT_STATUS[receipt.status]} · PO ${receipt.po_number}`;
+    $("receipt-numbers").textContent = receipt.receipts.length
+      ? `Receipts: ${receipt.receipts.join(", ")}` : "No receipts recorded.";
+    $("receipt-issues").replaceChildren(...receipt.issues.map((issue) => element("li", issue.reason)));
+    $("receipt-lines").replaceChildren(...receipt.lines.map((line) => {
+      const row = document.createElement("tr");
+      const label = `${line.po_line_number} ${line.description}`.trim();
+      for (const value of [label, line.ordered_quantity, line.received_quantity,
+        line.previously_billed, line.invoice_quantity]) {
+        row.append(element("td", value ?? "—"));
+      }
+      return row;
+    }));
+  }
+
   original = {};
-  $("fields").replaceChildren(...FIELDS.map((name) => {
+  const fields = demo ? FIELDS.filter((name) => data[name] != null &&
+    !["vendor_email", "vendor_tax_id"].includes(name) && !name.startsWith("vendor_bank_")) : FIELDS;
+  $("fields").replaceChildren(...fields.map((name) => {
     const confidence = invoice.confidence[name];
     const low = confidence !== undefined && confidence < LOW;
     const label = element("label", "", low ? "low" : "");
     const note = low ? ` (check: ${Math.round(confidence * 100)}% sure)` : "";
     const input = document.createElement("input");
     input.name = name;
+    input.readOnly = demo;
     if (name.endsWith("_date")) input.type = "date";
     input.value = original[name] = data[name] ?? "";
     label.append(element("span", name.replaceAll("_", " ") + note), input);
@@ -215,6 +249,42 @@ async function openInvoice(id) {
   $("lines").replaceChildren(...invoice.line_items.map((line) => {
     const row = document.createElement("tr");
     for (const key of ["description", "quantity", "unit_price", "net_amount"]) row.append(element("td", line[key]));
+    const coding = element("td", "");
+    if (demo) {
+      coding.textContent = line.account_code || "—";
+      row.append(coding);
+      return row;
+    }
+    const suggestion = line.account_suggestion;
+    const form = document.createElement("form");
+    const code = document.createElement("input");
+    code.setAttribute("aria-label", `Ledger account for line ${line.line_number}`);
+    code.value = line.account_code ?? suggestion?.account_code ?? "";
+    code.maxLength = 50;
+    code.required = true;
+    const save = element("button", "Confirm account");
+    const status = element("p", line.account_code ? `Confirmed account ${line.account_code}` : "", "hint");
+    coding.append(element("p", suggestion
+      ? `Suggested ${suggestion.account_code} · ${Math.round(suggestion.confidence * 100)}% confidence (${suggestion.matching_lines} matching lines)`
+      : "No suggestion", "hint"), status, form);
+    form.append(code, save);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      run(async () => {
+        save.disabled = true;
+        try {
+          const saved = await api(`/${id}/lines/${line.id}/account`, {
+            method: "PUT",
+            body: JSON.stringify({ account_code: code.value.trim() }),
+          });
+          code.value = saved.account_code;
+          status.textContent = `Confirmed account ${saved.account_code}`;
+        } finally {
+          save.disabled = false;
+        }
+      });
+    });
+    row.append(coding);
     return row;
   }));
   $("log").replaceChildren(...log.map((entry) =>
@@ -226,7 +296,7 @@ async function openInvoice(id) {
     const item = element("li", flag.reason);
     if (flag.cleared_at) {
       item.append(element("em", ` Cleared by ${flag.cleared_by} on ${flag.cleared_at.slice(0, 10)}.`));
-    } else {
+    } else if (!demo) {
       const clear = element("button", "Clear");
       clear.type = "button";
       clear.addEventListener("click", () => run(() => clearFlag(flag.id)));
@@ -237,16 +307,17 @@ async function openInvoice(id) {
 
   const onHold = held || invoice.status === "needs_review";
   const report = invoice.agent_report;
-  $("agent").hidden = !onHold && !report;
+  const canDecideFix = onHold && invoice.approval_status === "pending_approval";
+  $("agent").hidden = demo || (!onHold && !report);
   $("investigate").hidden = !onHold;
   $("investigate").disabled = false;
   $("investigate").textContent = report ? "Investigate again" : "Investigate";
-  showReport(report);
+  showReport(report, canDecideFix);
 
   const bank = {
     iban: data.vendor_bank_iban, account: data.vendor_bank_account, swift: data.vendor_bank_swift,
   };
-  $("bank").hidden = !invoice.vendor_id || !Object.values(bank).some(Boolean);
+  $("bank").hidden = demo || !invoice.vendor_id || !Object.values(bank).some(Boolean);
   $("bank").onclick = () => run(() => saveBank(invoice.vendor_id, bank, invoice.vendor_record_bank));
 
   const decided = ["approved", "rejected"].includes(invoice.approval_status);
@@ -256,8 +327,12 @@ async function openInvoice(id) {
   show("detail");
 
   try {
-    const { pages } = await api(`/${id}/pages`);
+    const { pages, xml } = await api(`/${id}/pages`);
     if (current !== id) return;
+    if (typeof xml === "string") {
+      $("pages").replaceChildren(element("pre", xml, "source-xml"));
+      return;
+    }
     $("pages").replaceChildren(...pages.map((source, index) => {
       const image = document.createElement("img");
       image.src = source;
@@ -265,12 +340,13 @@ async function openInvoice(id) {
       return image;
     }));
   } catch (error) {
+    if (current !== id) return;
     $("pages").replaceChildren(element("p", "Document not available: " + error.message));
   }
 }
 
 // The model wrote this after reading the invoice, so it is shown as plain text too.
-function showReport(report) {
+function showReport(report, canDecideFix) {
   if (!report) return $("finding").replaceChildren();
   const evidence = document.createElement("ul");
   evidence.append(...report.evidence.map((fact) => element("li", fact)));
@@ -280,6 +356,81 @@ function showReport(report) {
     element("b", "Proposed fix"), element("p", report.proposed_fix),
     element("p", `Confidence: ${Math.round(report.confidence * 100)}%. ` +
       `Investigated ${report.created_at.slice(0, 16).replace("T", " ")} UTC.`, "hint"));
+  if (report.supplier_email_draft) showSupplierDraft(report.supplier_email_draft);
+  if (!report.changes?.length) return;
+
+  const changes = document.createElement("ul");
+  for (const change of report.changes) {
+    const field = change.field_name.replaceAll("_", " ");
+    changes.append(element("li", `${field}: ${change.previous_value ?? "(blank)"} → ${change.corrected_value}`));
+  }
+  $("finding").append(element("b", "Proposed field changes"), changes);
+  if (report.decision) {
+    $("finding").append(element("p", report.decision === "approve" ? "Fix applied." : "Fix rejected."));
+    return;
+  }
+  if (!canDecideFix) return;
+
+  const actions = element("div", "", "actions");
+  const id = current;
+  for (const [decision, label] of [["approve", "Apply proposed fix"], ["reject", "Reject proposed fix"]]) {
+    const button = element("button", label);
+    button.type = "button";
+    button.addEventListener("click", () => run(async () => {
+      if (decision === "approve" && !confirm("Apply the listed changes to this invoice?")) return;
+      const name = personName();
+      for (const control of actions.children) control.disabled = true;
+      try {
+        await api(`/${id}/agent-reports/${report.id}/decision`, {
+          method: "POST",
+          body: JSON.stringify({ decision, decided_by: name }),
+        });
+        if (current !== id) return;
+        await openInvoice(id);
+        $("message").textContent = decision === "approve"
+          ? "Fix applied. Review the invoice and clear any open risk flags before approving it."
+          : "Fix rejected.";
+      } finally {
+        for (const control of actions.children) control.disabled = false;
+      }
+    }));
+    actions.append(button);
+  }
+  $("finding").append(actions);
+}
+
+function showSupplierDraft(draft) {
+  const form = document.createElement("form");
+  const subject = document.createElement("input");
+  subject.value = draft.subject;
+  subject.required = true;
+  subject.maxLength = 150;
+  const body = document.createElement("textarea");
+  body.value = draft.body;
+  body.required = true;
+  body.rows = 7;
+  body.maxLength = 3000;
+  const subjectLabel = element("label", "Subject ");
+  const bodyLabel = element("label", "Message ");
+  subjectLabel.append(subject);
+  bodyLabel.append(body);
+  const open = element("button", "Open in email app");
+  open.type = "submit";
+  form.append(
+    element("h4", "Supplier email draft"),
+    element("p", "Review the draft, then add the supplier’s verified address and send it from your email app.", "hint"),
+    subjectLabel, bodyLabel, open,
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    run(() => {
+      const title = subject.value.trim();
+      const message = body.value.trim().replace(/\r?\n/g, "\r\n");
+      if (!title || !message) throw new Error("Enter an email subject and message.");
+      window.location.href = `mailto:?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(message)}`;
+    });
+  });
+  $("finding").append(form);
 }
 
 async function investigate() {
@@ -354,11 +505,12 @@ $("edit").addEventListener("submit", (event) => {
     .filter(([name, value]) => value !== String(original[name]))
     .map(([name, value]) => ({ field_name: name, corrected_value: value === "" ? null : value }));
   run(async () => {
-    await api(`/${current}/review`, { method: "PATCH", body: JSON.stringify({ corrections }) });
+    const result = await api(`/${current}/review`, { method: "PATCH", body: JSON.stringify({ corrections }) });
     await openInvoice(current);
     const held = !$("risk").hidden && $("flags").querySelector("button");
     $("message").textContent = `Saved. ${corrections.length} field(s) corrected.` +
-      (held ? " The invoice stays on hold until the risk flags are cleared." : "");
+      (held ? " The invoice stays on hold until the risk flags are cleared."
+        : result.status === "needs_review" ? " The invoice is still on hold." : "");
   });
 });
 
@@ -372,5 +524,10 @@ for (const action of ["approve", "reject"]) {
   });
 }
 
-if (sessionStorage.getItem("apiKey")) run(loadList);
+if (demo) {
+  $("demo-label").hidden = false;
+  $("edit-actions").hidden = true;
+  $("reviewer-name").hidden = true;
+}
+if (demo || sessionStorage.getItem("apiKey")) run(loadList);
 else show("login");

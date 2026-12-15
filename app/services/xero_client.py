@@ -247,7 +247,11 @@ def _reconcile_bill(invoice: Invoice, account_code: str):
                     f"Line has no amount to reconcile with grand total {total}"
                 )
             subtotal += amount
-            lines.append(_bill_line(item.description or "", amount, tax, quantity, account_code))
+            lines.append(
+                _bill_line(
+                    item.description or "", amount, tax, quantity, item.account_code or account_code
+                )
+            )
 
         subtotals.append(subtotal)
         if subtotal + tax_total == total:

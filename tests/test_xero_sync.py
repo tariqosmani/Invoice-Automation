@@ -98,6 +98,8 @@ class TestBuildXeroInvoice:
         assert payload["LineItems"][0]["Description"] == "Widget"
         assert payload["LineItems"][0]["Quantity"] == 2.0
         assert payload["LineItems"][0]["AccountCode"] == "453"
+        invoice.line_items[0].account_code = "610"
+        assert _build_xero_invoice(invoice)["LineItems"][0]["AccountCode"] == "610"
 
     def test_no_extracted_data_raises(self):
         invoice = Invoice(

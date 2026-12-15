@@ -82,45 +82,42 @@ async def _run_steps(invoice_id: str, invoice: Invoice, session: AsyncSession) -
         await session.commit()
         step_start = time.time()
 
-        # ── Step 2: Preprocessing (convert to images) ──
-        try:
-            from app.services.preprocessor import convert_to_images
-
-            file_bytes = storage.read(invoice.file_path)
-            await _log_step(
-                session,
-                invoice_id,
-                "preprocessing",
-                "started",
-                f"Converting {invoice.file_type} ({len(file_bytes)} bytes)",
-            )
-
-            images = await asyncio.to_thread(convert_to_images, file_bytes, invoice.file_type)
-            await _log_step(
-                session,
-                invoice_id,
-                "preprocessing",
-                "success",
-                f"Converted to {len(images)} image(s)",
-            )
-        except Exception as exc:
-            await session.rollback()
-            await _log_step(session, invoice_id, "preprocessing", "failed", str(exc))
-            raise
-
-        # ── Step 3: AI Extraction ──
+        # ── Steps 2–3: Structured extraction or visual preprocessing and extraction ──
+        from app.services.einvoice import EInvoiceError, extract_einvoice
         from app.services.extractor import InvalidExtractionError, extract_invoice_data
+        from app.services.preprocessor import convert_to_images
 
+        step = "preprocessing"
         try:
-            extraction = await asyncio.to_thread(extract_invoice_data, images)
+            file_bytes = await asyncio.to_thread(storage.read, invoice.file_path)
+            structured = await asyncio.to_thread(extract_einvoice, file_bytes, invoice.file_type)
+            if structured is not None:
+                document_format, extraction = structured
+                method = f"from {document_format} XML"
+            else:
+                await _log_step(
+                    session,
+                    invoice_id,
+                    step,
+                    "started",
+                    f"Converting {invoice.file_type} ({len(file_bytes)} bytes)",
+                )
+                images = await asyncio.to_thread(convert_to_images, file_bytes, invoice.file_type)
+                await _log_step(
+                    session, invoice_id, step, "success", f"Converted to {len(images)} image(s)"
+                )
+                step = "extraction"
+                extraction = await asyncio.to_thread(extract_invoice_data, images)
+                method = "with the vision model"
+            step = "extraction"
             await _log_step(
                 session,
                 invoice_id,
-                "extraction",
+                step,
                 "success",
-                f"Extracted {len(extraction.get('line_items', []))} line items",
+                f"Extracted {len(extraction['line_items'])} line items {method}",
             )
-        except InvalidExtractionError as exc:
+        except (EInvoiceError, InvalidExtractionError) as exc:
             invoice.status = InvoiceStatus.needs_review
             invoice.needs_review = True
             invoice.error_message = str(exc)
@@ -134,7 +131,7 @@ async def _run_steps(invoice_id: str, invoice: Invoice, session: AsyncSession) -
             }
         except Exception as exc:
             await session.rollback()
-            await _log_step(session, invoice_id, "extraction", "failed", str(exc))
+            await _log_step(session, invoice_id, step, "failed", str(exc))
             raise
 
         # ── Step 4: Validation ──
@@ -185,16 +182,9 @@ async def _run_steps(invoice_id: str, invoice: Invoice, session: AsyncSession) -
             invoice = await _load_invoice_with_extraction(session, invoice_id)
 
         # ── Step 7: PO / 3-Way Matching ──
-        try:
-            from app.services.po_matching import match_purchase_order
+        from app.services.po_matching import match_purchase_order
 
-            po_result = await match_purchase_order(invoice_id, session)
-            result["po_match"] = po_result
-        except Exception as exc:
-            await session.rollback()
-            logger.warning("PO matching failed (non-fatal): %s", exc)
-            await _log_step(session, invoice_id, "po_matching", "failed", str(exc))
-            invoice = await _load_invoice_with_extraction(session, invoice_id)
+        result["po_match"] = await match_purchase_order(invoice_id, session)
 
         # ── Step 8: Payment Terms Parsing ──
         try:
@@ -246,7 +236,7 @@ async def _run_steps(invoice_id: str, invoice: Invoice, session: AsyncSession) -
             # If threshold > 0, only invoices above that amount need approval
             needs_approval = threshold == 0 or (grand_total is not None and grand_total > threshold)
 
-            if flags:
+            if flags or invoice.status == InvoiceStatus.needs_review:
                 result["approval"] = {"status": "held"}
             elif invoice.approval_status in (ApprovalStatus.approved, ApprovalStatus.rejected):
                 result["approval"] = {"status": invoice.approval_status.value}
@@ -412,7 +402,12 @@ async def _save_extraction_results(session, invoice_id: str, extraction: dict, v
         await session.delete(ed)
 
     existing_items = await session.execute(select(LineItem).where(LineItem.invoice_id == inv_uuid))
+    confirmed_accounts = {}
     for item in existing_items.scalars().all():
+        if item.account_code:
+            confirmed_accounts[item.line_number, item.item_code, item.description] = (
+                item.account_code
+            )
         await session.delete(item)
 
     existing_conf = await session.execute(
@@ -435,6 +430,7 @@ async def _save_extraction_results(session, invoice_id: str, extraction: dict, v
     # Save line items
     for item_data in extraction["line_items"]:
         li = LineItem(invoice_id=inv_uuid, **item_data)
+        li.account_code = confirmed_accounts.get((li.line_number, li.item_code, li.description))
         session.add(li)
 
     # Save confidence scores

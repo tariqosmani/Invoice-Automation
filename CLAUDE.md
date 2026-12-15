@@ -4,7 +4,7 @@ Instructions for AI coding agents (Claude Code, and Codex via `AGENTS.md`). This
 
 ## What this project is
 
-Invoice processing automation. A supplier invoice (PDF or image, uploaded or emailed) is turned into images, read by an AI vision model, checked, matched to vendors and purchase orders, then sent to Airtable, Xero or a webhook.
+Invoice processing automation. UBL and CII XML and the embedded CII XML in Factur-X PDFs are read directly. Ordinary PDFs and images go through vision extraction. Both feed the same checks, matching, review and delivery workflow.
 
 Stack: Python 3.12, FastAPI, async SQLAlchemy, Celery + Redis, Alembic, SQLite (local) / PostgreSQL (server).
 
@@ -41,6 +41,7 @@ python scripts/xero_auth_cli.py
 ```
 
 - The review screen is at `http://127.0.0.1:8000/review` and asks for an API key.
+- Run `python scripts/seed_demo.py` for the isolated, read-only demo at `http://127.0.0.1:8765/review`. Use this demo for screenshots and recordings.
 - `xero_auth_cli.py` needs the API running and the `XERO_API_KEY` environment variable.
 - Celery (needs Redis): `celery -A app.workers.invoice_worker.celery_app worker --loglevel=info`
 - CI (GitHub Actions) runs ruff, the tests and a Docker build.
@@ -48,13 +49,15 @@ python scripts/xero_auth_cli.py
 ## This machine
 
 - No Docker, WSL or Redis. Run the API with uvicorn and SQLite (`data/invoice_dev.db`, set in `.env`).
-- `RUN_PIPELINE_INLINE` is declared in `app/config.py` but no code reads it. Uploads still call Celery `.delay()`.
+- Set `RUN_PIPELINE_INLINE=true` to process uploads and webhook deliveries without Celery. The standalone email processor enables inline mode for its own process.
 
 ## Configuration
 
 `.env` (never commit or print it); all options are in `.env.example`.
 
-- AI extraction uses `LLM_PROVIDER=custom` with a Qwen VL model, not Claude. README text saying Claude is out of date for this setup.
+- This workspace uses `LLM_PROVIDER=custom` with a free NVIDIA Nemotron VL model (OpenRouter) for vision extraction, not Qwen or Claude.
+- Include `xml` if overriding `ALLOWED_EXTENSIONS`. Synthetic upload samples live in `tests/fixtures/einvoices/`. The hybrid PDF is an extraction fixture. Conformance certification is outside the pipeline's scope.
+- Three-way matching uses `PO_QUANTITY_TOLERANCE_PCT` (default 0%) and `PO_PRICE_TOLERANCE_PCT` (default 5%). Set `requires_receipt: true` when creating a goods PO. Record partial deliveries with `POST /api/v1/purchase-orders/{po_id}/receipts` using `receipt_number`, `received_on`, and `lines` with one-based `po_line_number` and `quantity`. Recording a receipt also enables three-way matching for that order. Save the invoice review to recheck after recording a receipt.
 - Xero is a Desktop (PKCE) app: no client secret needed, redirect `http://localhost:18080/xero-callback`, scopes `offline_access accounting.invoices accounting.contacts`.
 
 ## Owner's rules
@@ -73,13 +76,11 @@ python scripts/xero_auth_cli.py
 - The exception agent (`services/agent.py`, `docs/AGENT.md`) only reads. Keep its tools read-only and without arguments.
 - Dashboard formulas: `docs/DASHBOARD.md`. Approval time comes from the `approval` log entry, so every new approval path must write one.
 - UUID primary keys. SQLite stores them as 32 hex characters without dashes, and datetimes without timezone.
-- `init_db()` creates missing tables only; it does not change existing ones. Use Alembic for schema changes (`001` → `002` → `003` → `004` → `005` → `006`).
+- `init_db()` creates missing tables only. Use Alembic to apply schema changes through revision `010`.
 - Xero push needs `invoice.organization_id` to match the credential (default is the all-zero UUID).
 - `xero-python` 15: register both token getter and saver, include `scope` in the token, use `date` objects and SDK enums.
 - Tests use a temporary SQLite database, mock Celery and bypass API key auth (`tests/conftest.py`).
 
-## Known bugs (found 2026-12-14, not fixed yet)
+## Task list and roadmap
 
-Remove each line when it is fixed. Tests pass despite these, because they do not cover them. Task list: `docs/CODEX_TASKS.md`; features: `docs/ROADMAP.md`.
-
-11. 34-line invoices got no usable answer, likely the 4096-token reply limit. Limit raised to 16384; not yet confirmed with the real model (`python scripts/evaluate.py --fresh`).
+See [Codex tasks](docs/CODEX_TASKS.md) and the [feature roadmap](docs/ROADMAP.md).

@@ -11,6 +11,7 @@
   body { margin: 0; font: 15px/1.45 system-ui, sans-serif; }
   header { padding: 10px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   h1 { font-size: 17px; margin: 0 auto 0 0; }
+  #demo-label { border-radius: 4px; background: #e6eff3; color: #153447; padding: 3px 8px; }
   main { padding: 12px 16px; }
   input, select, button { font: inherit; padding: 7px 9px; min-width: 0; }
   button { cursor: pointer; }
@@ -21,6 +22,7 @@
   #list tbody tr:hover { background: #8882; }
   .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; }
   .pages img { width: 100%; border: 1px solid var(--line); background: #fff; }
+  .source-xml { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 70vh; overflow: auto; }
   .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
   .fields label { display: flex; flex-direction: column; font-size: 12px; }
   .fields input { font-size: 15px; }
@@ -61,6 +63,7 @@
 <body>
 <header>
   <h1>Invoice review</h1>
+  <span id="demo-label" hidden>Synthetic demo · read-only</span>
   <button id="back" hidden>Back to list</button>
   <button id="showstats" hidden>Dashboard</button>
   <button id="signout" hidden>Forget key</button>
@@ -119,6 +122,9 @@
       <ul class="holds" id="holds"></ul>
     </div>
 
+    <h3>Three-way matching</h3>
+    <dl class="tiles" id="receipt-counts"></dl>
+
     <h3>How well it works</h3>
     <dl class="tiles" id="tiles"></dl>
 
@@ -141,21 +147,33 @@
       <p id="state"></p>
       <p id="usage"></p>
       <ul class="reasons" id="reasons"></ul>
+      <section id="receipt-match" hidden>
+        <h3>Invoice, purchase order and receipt</h3>
+        <p id="receipt-status"></p>
+        <p id="receipt-numbers"></p>
+        <ul class="reasons" id="receipt-issues"></ul>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>PO line</th><th>Ordered</th><th>Received</th><th>Already billed</th><th>This invoice</th></tr></thead>
+            <tbody id="receipt-lines"></tbody>
+          </table>
+        </div>
+      </section>
       <section id="risk" class="risk" hidden>
         <h3>Risk flags</h3>
-        <label>Your name <input id="person" maxlength="100" autocomplete="name"></label>
+        <label id="reviewer-name">Your name <input id="person" maxlength="100" autocomplete="name"></label>
         <ul id="flags"></ul>
       </section>
       <section id="agent" class="agent" hidden>
         <h3>AI investigation</h3>
-        <p class="hint">A suggestion only. It changes nothing; check it against the document.</p>
+        <p class="hint">Check the proposed changes against the document before applying them.</p>
         <div id="finding"></div>
         <div class="actions"><button type="button" id="investigate">Investigate</button></div>
       </section>
       <div class="actions"><button type="button" id="bank" hidden>Save these bank details to the vendor record</button></div>
       <form id="edit">
         <div class="fields" id="fields"></div>
-        <div class="actions">
+        <div class="actions" id="edit-actions">
           <button>Save and mark reviewed</button>
           <button type="button" id="approve">Approve</button>
           <button type="button" id="reject">Reject</button>
@@ -164,7 +182,7 @@
       <h3>Lines</h3>
       <div class="scroll">
         <table>
-          <thead><tr><th>Description</th><th>Qty</th><th>Unit price</th><th>Net</th></tr></thead>
+          <thead><tr><th>Description</th><th>Qty</th><th>Unit price</th><th>Net</th><th>Ledger account</th></tr></thead>
           <tbody id="lines"></tbody>
         </table>
       </div>

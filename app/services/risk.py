@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.approval_token import ApprovalToken
 from app.models.extracted_data import ExtractedData
+from app.models.goods_receipt import ReceiptMatch
 from app.models.invoice import ApprovalStatus, Invoice, InvoiceStatus
 from app.models.processing_log import ProcessingLog
 from app.models.risk import RiskFlag, VendorBankDetails
@@ -86,7 +87,8 @@ async def run_risk_checks(db: AsyncSession, invoice_id: uuid.UUID) -> list[RiskF
     await db.flush()
 
     flags = await open_flags(db, invoice_id)
-    if flags:
+    receipt_match = await db.get(ReceiptMatch, invoice_id)
+    if flags or (receipt_match and receipt_match.status != "matched"):
         await _hold(db, invoice, flags)
     return flags
 
